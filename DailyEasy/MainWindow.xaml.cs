@@ -26,9 +26,6 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     TaskCompletionSource? resume;
     bool loading;
     bool running;
-    BackgroundDesktop? desktop;
-    System.Windows.Forms.NotifyIcon? tray;
-    bool InBackground => Mode.SelectedIndex == 0;
     public bool Idle => !running;
     public event PropertyChangedEventHandler? PropertyChanged;
 
@@ -40,7 +37,6 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         editing = games[0];
         InitializeComponent();
         DataContext = this;
-        Mode.SelectedIndex = store.Background ? 0 : 1;
         Cards.ItemsSource = Picker.ItemsSource = games;
         Records.ItemsSource = history;
         Feed.ItemsSource = activities;
@@ -91,7 +87,6 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
     void WindowChanged(object? sender, EventArgs e)
     {
-        if (WindowState == WindowState.Minimized && InBackground && running) ToTray();
         Root.Margin = WindowState == WindowState.Maximized ? new Thickness(8) : new Thickness(0);
         MaxButton.Content = WindowState == WindowState.Maximized ? "\uE923" : "\uE922";
     }
@@ -108,80 +103,10 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
     void WindowClosing(object? sender, CancelEventArgs e)
     {
-        if (Idle)
-        {
-            desktop?.Dispose();
-            tray?.Icon?.Dispose();
-            tray?.Dispose();
-            return;
-        }
+        if (Idle) return;
         e.Cancel = true;
-        if (InBackground) { ToTray(); return; }
         HomeTab.IsChecked = true;
         ShowMessage("队列正在运行，请先停止队列，再退出应用。");
-    }
-
-    void ToTray()
-    {
-        if (tray == null)
-        {
-            tray = new()
-            {
-                Icon = System.Drawing.Icon.ExtractAssociatedIcon(Environment.ProcessPath!),
-                Text = "Daily Easy · 点击查看队列"
-            };
-            tray.Click += (_, _) => Restore();
-            tray.BalloonTipClicked += (_, _) => Restore();
-        }
-        tray.Visible = true;
-        desktop?.Park();
-        Hide();
-    }
-
-    void Notify(string text)
-    {
-        if (tray?.Visible == true) tray.ShowBalloonTip(5000, "Daily Easy", text, System.Windows.Forms.ToolTipIcon.Info);
-    }
-
-    void Restore()
-    {
-        Show();
-        WindowState = WindowState.Normal;
-        Activate();
-        tray!.Visible = false;
-    }
-
-    void Probe(object sender, RoutedEventArgs e) => Begin([], true);
-    void ViewSession(object sender, RoutedEventArgs e)
-    {
-        if (desktop?.Ready == true) desktop.Preview();
-        else
-        {
-            UpdateActions();
-            ShowMessage("后台桌面已断开，请重新测试连接。");
-        }
-    }
-    void ModeChanged(object sender, SelectionChangedEventArgs e)
-    {
-        if (IsLoaded)
-        {
-            if (Caption.Text == "后台桌面不可用") DisplayChecks();
-            if (!InBackground)
-            {
-                desktop?.Dispose();
-                desktop = null;
-            }
-            try { store.SaveMode(InBackground); }
-            catch (Exception ex) { ShowMessage(ex.Message); }
-        }
-        UpdateActions();
-    }
-
-    void UpdateActions()
-    {
-        Mode.Visibility = Idle ? Visibility.Visible : Visibility.Collapsed;
-        TestDesktop.Visibility = Idle && InBackground && desktop?.Ready != true ? Visibility.Visible : Visibility.Collapsed;
-        ViewDesktop.Visibility = InBackground && desktop?.Ready == true ? Visibility.Visible : Visibility.Collapsed;
     }
 
     void ClipCover(object sender, SizeChangedEventArgs e)
@@ -406,7 +331,6 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             resume = signal;
             HomeTab.IsChecked = true;
             BlockText.Text = $"队列已暂停。{issue}";
-            Notify(BlockText.Text);
             Blocked.Visibility = Visibility.Visible;
             AddActivity(new("队列", issue, GameCard.Amber));
         });
@@ -429,7 +353,6 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     void SetRunning(bool value)
     {
         running = value;
-        UpdateActions();
         PropertyChanged?.Invoke(this, new(nameof(Idle)));
         SettingsTab.IsEnabled = !value;
         RefreshButton.Visibility = StartAll.Visibility = value ? Visibility.Collapsed : Visibility.Visible;
@@ -464,24 +387,13 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         Caption.Text = $"{card.Name}  ·  {card.Stage}";
     }
 
-    public async void Begin(Game[] requested, bool probe = false)
+    public async void Begin(Game[] requested)
     {
         if (!Idle) return;
         HomeTab.IsChecked = true;
         InspectAll();
         var selection = games.Where(g => requested.Contains(g.Game)).ToList();
-        if (selection.Count == 0 && !probe) return;
-        if (probe) Mode.SelectedIndex = 0;
-        if (InBackground && desktop?.Ready != true && DesktopDiagnostics.Preflight() is { } block)
-        {
-            HideMessage();
-            activities.Clear();
-            Caption.Text = "后台桌面不可用";
-            TimerText.Text = "";
-            AddActivity(new("系统检查", block, GameCard.Amber));
-            AddActivity(new("队列", "未启动游戏。可手动切换到「前台运行」，运行期间会使用当前桌面的键鼠。", GameCard.Lavender));
-            return;
-        }
+        if (selection.Count == 0) return;
         if (selection.FirstOrDefault(g => !g.Check.Ready) is { } missing)
         {
             DisplayChecks();
@@ -489,12 +401,10 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             ShowMessage($"运行前请先配置{missing.Name}。{missing.Check.Issue}");
             return;
         }
-        if (!probe && !SaveSettings()) return;
-        try { store.SaveMode(InBackground); }
-        catch (Exception ex) { ShowMessage(ex.Message); return; }
+        if (!SaveSettings()) return;
         if (!App.Elevated)
         {
-            try { App.Elevate(requested, probe); }
+            try { App.Elevate(requested); }
             catch (Win32Exception) { ShowMessage("启动已取消。运行游戏工具时需要管理员权限。"); }
             return;
         }
@@ -512,55 +422,13 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         try
         {
             var queue = selection.Select(c => c.Settings).ToArray();
-            Batch batch;
-            if (InBackground)
-            {
-                Caption.Text = "正在连接独立桌面…";
-                AddActivity(new("后台", "正在准备 Windows 子会话，不会切换到前台运行", GameCard.Lavender));
-                if (desktop?.Ready != true)
-                {
-                    desktop?.Dispose();
-                    desktop = new BackgroundDesktop();
-                }
-                var session = await desktop.Connect(source.Token);
-                UpdateActions();
-                AddActivity(new("后台", "独立桌面已连接，正在检查执行进程", GameCard.Lavender));
-                var host = desktop;
-                var disconnected = false;
-                void WatchDesktop(object? _, EventArgs args)
-                {
-                    if (host.Ready || source.IsCancellationRequested) return;
-                    disconnected = true;
-                    source.Cancel();
-                    ViewDesktop.Visibility = Visibility.Collapsed;
-                }
-                clock.Tick += WatchDesktop;
-                try
-                {
-                    batch = await BackgroundRun.Run(session, queue.Select(x => x.Game).ToArray(), OnUpdate, WaitForUser, source.Token);
-                }
-                finally { clock.Tick -= WatchDesktop; }
-                if (disconnected) AddActivity(new("后台", "独立桌面断开，已请求停止。请确认工具状态。", GameCard.Amber));
-                if (probe)
-                {
-                    source.Token.ThrowIfCancellationRequested();
-                    Caption.Text = "后台测试通过";
-                    AddActivity(new("后台", "独立桌面与执行进程通信正常，未启动游戏。可点击「查看桌面」预览。", GameCard.Green));
-                    Notify(Caption.Text);
-                    return;
-                }
-            }
-            else
-            {
-                var runner = new QueueRunner((g, p) => new WindowsSession(g, p), WindowsSession.Conflict, WaitForUser, new Progress<Update>(OnUpdate));
-                batch = await Task.Run(() => runner.Run(queue, source.Token));
-            }
+            var runner = new QueueRunner((g, p) => new WindowsSession(g, p), WindowsSession.Conflict, WaitForUser, new Progress<Update>(OnUpdate));
+            var batch = await Task.Run(() => runner.Run(queue, source.Token));
             var outstanding = batch.Items.Where(i => i.Result.Outcome != Outcome.Success).Select(i => i.Name).ToArray();
             var label = batch.Stopped ? "队列已停止" : "队列已结束";
             var summary = $"{label}，完成 {batch.Items.Count - outstanding.Length} / {selection.Count}";
             Caption.Text = summary;
             if (outstanding.Length > 0) summary += $"。未完成或待核验：{string.Join("、", outstanding)}";
-            Notify(summary);
             AddActivity(new("队列", summary, outstanding.Length > 0 || batch.Stopped ? GameCard.Amber : GameCard.Green));
             if (batch.Items.Count > 0)
             {
@@ -573,20 +441,17 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         catch (OperationCanceledException) when (source.IsCancellationRequested)
         {
             Caption.Text = "已取消队列";
-            AddActivity(new("队列", "已取消后续任务。如有未退出的工具，请查看后台桌面。", GameCard.Amber));
-            Notify(Caption.Text);
+            AddActivity(new("队列", "已取消后续任务。请确认当前工具和游戏已退出。", GameCard.Amber));
         }
         catch (Exception ex)
         {
-            Caption.Text = probe ? "后台测试失败" : "队列异常";
+            Caption.Text = "队列异常";
             AddActivity(new("队列", ex.GetBaseException().Message, "#FF91A0"));
-            Notify($"{Caption.Text}。{ex.GetBaseException().Message}");
         }
         finally
         {
             clock.Stop();
             elapsed.Stop();
-            if (desktop?.Ready == false) { desktop.Dispose(); desktop = null; }
             SetRunning(false);
             cancellation = null;
         }

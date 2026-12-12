@@ -1,5 +1,4 @@
 using System.IO;
-using System.IO.Pipes;
 using System.Text.Json;
 using Xunit;
 
@@ -86,40 +85,6 @@ public sealed class QueueTests : IDisposable
         Assert.Equal(Outcome.Unverified, evidence.ReadResult()!.Outcome);
     }
 
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task DesktopPipeCarriesQueueProgressPauseAndCancellation(bool cancel)
-    {
-        var store = new LocalStore(root.FullName);
-        store.SaveSettings(games);
-        using var stop = new CancellationTokenSource();
-        var key = Guid.NewGuid().ToString("N");
-        using var host = new NamedPipeServerStream(key, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
-        using var child = new NamedPipeClientStream(".", key, PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
-        await Task.WhenAll(host.WaitForConnectionAsync(), child.ConnectAsync(5000));
-        var worker = BackgroundRun.Serve(child, store,
-            (g, _) => new FakeSession(events, g.Game, _ => new(Outcome.Success, "完成"), g.Game == Game.Zenless), () => null);
-        var updates = new List<Update>();
-        var result = await BackgroundRun.Receive(host, [Game.Zenless, Game.Genshin], updates.Add,
-            (_, _) => { if (cancel) stop.Cancel(); return Task.CompletedTask; }, stop.Token).WaitAsync(TimeSpan.FromSeconds(8));
-        await worker.WaitAsync(TimeSpan.FromSeconds(5));
-        Assert.Equal(cancel, result.Stopped);
-        Assert.Equal(cancel ? 1 : 2, result.Items.Count);
-        Assert.Equal(Game.Zenless, result.Items[0].Game);
-        Assert.Equal(cancel ? Outcome.Cancelled : Outcome.Success, result.Items[0].Result.Outcome);
-        Assert.Equal(result.Items.Count, updates.Count(u => u.Item != null));
-        Assert.Equal(!cancel, events.Contains("start Genshin"));
-    }
-
-    [Fact]
-    public async Task BackgroundModeNeverStartsOnCurrentDesktop()
-    {
-        using var process = System.Diagnostics.Process.GetCurrentProcess();
-        await Assert.ThrowsAsync<InvalidOperationException>(() => BackgroundRun.Run(process.SessionId,
-            [Game.Genshin], _ => { }, (_, _) => Task.CompletedTask, default));
-    }
-
     [Fact]
     public void BetterGiFiltersOldAndForeignResultsAndKeepsLastAttempt()
     {
@@ -141,6 +106,29 @@ public sealed class QueueTests : IDisposable
         Assert.Equal(Outcome.Partial, monitor.ReadResult()?.Outcome);
         Write("mine", "cli", 0);
         Assert.Equal(Outcome.Success, monitor.ReadResult()?.Outcome);
+    }
+
+    [Fact]
+    public void MaaEndStartupFailureUsesNewCompleteLinesForTheSelectedInstanceOnly()
+    {
+        const string prefix = "2026-12-12 13:16:00 INFO  [App] 命令行 --instance 参数：匹配实例: ";
+        const string match = prefix + "快速 日常\r\n";
+        const string failure = "2026-12-12 13:16:15 ERROR [Task] 实例 快速 日常: 预任务执行失败: Error: 预任务退出码: 1";
+        var file = FileAt("debug/2026-12-12-1.log", match + failure + "\r\n");
+        var monitor = new RunEvidence(games[1], Tools.Inspect(games[1]).Selected!);
+        Assert.Null(monitor.ReadResult());
+        File.AppendAllText(file, prefix + "其他配置\n" + failure + "\n");
+        Assert.Null(monitor.ReadResult());
+        File.AppendAllText(file, match + "ERROR [App] 下载失败: webview\n" +
+            failure.Replace("快速 日常", "其他配置") + "\n" + failure);
+        Assert.Null(monitor.ReadResult());
+        File.AppendAllText(file, "\r\n");
+        var result = monitor.ReadResult();
+        Assert.Equal(Outcome.Failed, result?.Outcome);
+        Assert.Equal(Path.GetFullPath(file), result?.Log);
+        Assert.Equal(result, monitor.ReadResult());
+        File.AppendAllText(file, "[Task] 实例 快速 日常: 执行预任务: agent/go-service\n");
+        Assert.Null(monitor.ReadResult());
     }
 
     [Fact]

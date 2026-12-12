@@ -17,6 +17,9 @@ public sealed class RunEvidence
     bool started, warned, unclaimed;
     int taskCount, expected;
     Result? classicResult;
+    Result? maaStartFailure;
+    bool maaProfileMatched;
+    internal bool MaaStartFailed => maaStartFailure != null;
     public int? ProcessId { get; set; }
     public string LogPath => path;
 
@@ -37,6 +40,7 @@ public sealed class RunEvidence
             case Game.Endfield:
                 path = Path.Combine(game.Directory, "history", profile.Id + ".json");
                 if (File.Exists(path)) previous.UnionWith(Tools.Read(path).EnumerateArray().Select(r => r.Field("id")));
+                foreach (var file in MaaLogs()) positions[file] = new FileInfo(file).Length;
                 break;
             default:
                 path = Path.Combine(game.Directory, ".log", "log.txt");
@@ -72,25 +76,31 @@ public sealed class RunEvidence
     IEnumerable<string> ClassicLogs() => Directory.Exists(path)
         ? Directory.EnumerateFiles(path, "better-genshin-impact*.log").Order(StringComparer.OrdinalIgnoreCase) : [];
 
+    IEnumerable<string> NewLines(string file)
+    {
+        using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        var position = positions.GetValueOrDefault(file);
+        if (position > stream.Length) position = 0;
+        stream.Position = position;
+        if (position == stream.Length) yield break;
+        // Keep an incomplete line (possibly split inside a UTF-8 character) for the next poll.
+        using var buffer = new MemoryStream();
+        stream.CopyTo(buffer);
+        if (buffer.Length == 0) yield break;
+        var bytes = buffer.GetBuffer();
+        int end = Array.LastIndexOf(bytes, (byte)'\n', (int)buffer.Length - 1) + 1;
+        positions[file] = position + end;
+        using var lines = new StringReader(System.Text.Encoding.UTF8.GetString(bytes, 0, end));
+        while (lines.ReadLine() is { } line) yield return line;
+    }
+
     bool ownEntry;
     Result? ClassicResult()
     {
         if (classicResult != null) return classicResult;
         foreach (var file in ClassicLogs())
         {
-            using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            var position = positions.GetValueOrDefault(file);
-            if (position > stream.Length) position = 0;
-            stream.Position = position;
-            // Keep an incomplete line (possibly split inside a UTF-8 character) for the next poll.
-            using var buffer = new MemoryStream();
-            stream.CopyTo(buffer);
-            if (buffer.Length == 0) continue;
-            var bytes = buffer.GetBuffer();
-            int end = Array.LastIndexOf(bytes, (byte)'\n', (int)buffer.Length - 1) + 1;
-            positions[file] = position + end;
-            using var lines = new StringReader(System.Text.Encoding.UTF8.GetString(bytes, 0, end));
-            while (lines.ReadLine() is { } line)
+            foreach (var line in NewLines(file))
             {
                 if (line.StartsWith('[') && line.Contains(":P") && line.Contains(":T"))
                 {
@@ -160,7 +170,36 @@ public sealed class RunEvidence
         return null;
     }
 
+    IEnumerable<string> MaaLogs()
+    {
+        var folder = Path.Combine(game.Directory, "debug");
+        return Directory.Exists(folder)
+            ? Directory.EnumerateFiles(folder, "????-??-??-*.log").Order(StringComparer.OrdinalIgnoreCase) : [];
+    }
+
     Result? MaaResult()
+    {
+        // A failed launch pre-task may leave the GUI alive and never create a history record.
+        const string marker = "[App] 命令行 --instance 参数：匹配实例: ";
+        var task = $"[Task] 实例 {profile.Name}: ";
+        foreach (var file in MaaLogs())
+        foreach (var line in NewLines(file))
+        {
+            var pos = line.IndexOf(marker, StringComparison.Ordinal);
+            if (pos >= 0)
+            {
+                maaProfileMatched = line[(pos + marker.Length)..].Trim() == profile.Name;
+                maaStartFailure = null;
+            }
+            if (!maaProfileMatched) continue;
+            if (line.Contains(task + "执行预任务:")) maaStartFailure = null;
+            if (line.Contains(task + "预任务执行失败:") || line.Contains(task + "任务启动异常:"))
+                maaStartFailure = new(Outcome.Failed, "MaaEnd 启动任务失败，请检查鹰角启动器和预任务日志", file);
+        }
+        return maaStartFailure ?? MaaHistory();
+    }
+
+    Result? MaaHistory()
     {
         if (!File.Exists(path)) return null;
         foreach (var run in Tools.Read(path).EnumerateArray())

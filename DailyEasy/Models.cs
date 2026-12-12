@@ -68,7 +68,7 @@ public static class Games
     public static string Guide(this Game game) => game switch
     {
         Game.Genshin => "使用 BetterGI「一条龙」里的配置。任务和树脂安排跟随原工具。修改后请退出 BetterGI 并刷新。",
-        Game.Endfield => "在 MaaEnd 中选择 Win32 前台控制，启用启动游戏、日常任务和关闭游戏。后台模式下，它只操作独立桌面。",
+        Game.Endfield => "在 MaaEnd 中选择 Win32 前台控制，启用启动游戏、日常任务和关闭游戏。保存后退出工具并刷新。",
         _ => "在一条龙中设置游戏路径，启用需要的日常任务。保存后退出工具并刷新。"
     };
 
@@ -114,8 +114,6 @@ public sealed class LocalStore(string root)
     }
 
     public List<Batch> LoadHistory() => Read<List<Batch>>("history.json") ?? [];
-    public bool Background => Read<bool?>("background.json") ?? true;
-    public void SaveMode(bool background) => Save("background.json", background);
     public void SaveSettings(IEnumerable<GameSettings> games) => Save("settings.json", games.ToList());
     public void SaveHistory(IEnumerable<Batch> records) => Save("history.json", records.Take(100).ToList());
 

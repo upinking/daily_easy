@@ -44,14 +44,10 @@
                     <TextBlock x:Name="Caption" Style="{StaticResource Muted}" Margin="0,6,0,0"/>
                 </StackPanel>
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                    <Button x:Name="TestDesktop" Content="测试后台" Click="Probe" Style="{StaticResource Flat}" Margin="0,0,8,0"
-                            ToolTip="启用并测试 Windows 本地子会话和后台进程，不会启动游戏"/>
-                    <Button x:Name="ViewDesktop" Content="查看桌面" Click="ViewSession" Visibility="Collapsed" Margin="0,0,12,0"/>
-                    <ComboBox x:Name="Mode" Width="122" Margin="0,0,12,0" VerticalAlignment="Center" SelectionChanged="ModeChanged"
-                              ToolTip="后台运行会启用 Windows 本地子会话，在独立桌面运行游戏。前台运行会使用当前桌面和键鼠。">
-                        <ComboBoxItem Content="后台运行"/>
-                        <ComboBoxItem Content="前台运行"/>
-                    </ComboBox>
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,18,0" ToolTip="请在运行期间暂停其他键鼠操作，避免干扰游戏。">
+                        <TextBlock Style="{StaticResource Icon}" Text="&#xE7F4;" FontSize="15" Foreground="{StaticResource Subtle}"/>
+                        <TextBlock x:Name="InputHint" Style="{StaticResource Muted}" Text="前台运行会占用键鼠" Margin="8,0,0,0"/>
+                    </StackPanel>
                     <Button x:Name="RefreshButton" Click="Refresh" ToolTip="重新检查工具和配置" Style="{StaticResource Glyph}" Content="&#xE72C;" Margin="0,0,12,0"/>
                     <Button x:Name="StartAll" Click="StartQueue" Style="{StaticResource Primary}">
                         <StackPanel Orientation="Horizontal">

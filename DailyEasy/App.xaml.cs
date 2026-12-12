@@ -14,15 +14,6 @@ public partial class App : Application
     {
         base.OnStartup(e);
         var store = new LocalStore(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DailyEasy"));
-        if (e.Args.FirstOrDefault() == "--desktop-worker")
-        {
-            ShutdownMode = ShutdownMode.OnExplicitShutdown;
-            int code;
-            try { code = await Task.Run(() => BackgroundRun.Worker(e.Args, store)); }
-            catch (Exception ex) { Debug.WriteLine(ex); code = 4; }
-            Shutdown(code);
-            return;
-        }
         try
         {
             single = new Mutex(false, @"Local\DailyEasy.Gui");
@@ -46,11 +37,9 @@ public partial class App : Application
         {
             var window = new MainWindow(store);
             window.Show();
-            if (e.Args is ["--test-desktop"] && Elevated)
-                await window.Dispatcher.InvokeAsync(() => window.Begin([], true));
-            if (e.Args.Length == 2 && e.Args[0] == "--run" && Elevated)
+            if (Elevated && e.Args is ["--run", var list])
             {
-                var games = Enum.GetValues<Game>().Where(g => e.Args[1].Split(',').Contains(g.ToString())).ToArray();
+                var games = Enum.GetValues<Game>().Where(g => list.Split(',').Contains(g.ToString())).ToArray();
                 if (games.Length > 0) await window.Dispatcher.InvokeAsync(() => window.Begin(games));
             }
         }
@@ -63,13 +52,13 @@ public partial class App : Application
 
     public static bool Elevated => new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator);
 
-    public static void Elevate(IEnumerable<Game> games, bool probe)
+    internal static void Elevate(IEnumerable<Game> games)
     {
         var start = new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = true, Verb = "runas" };
         if (Path.GetFileNameWithoutExtension(start.FileName).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
             start.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, "DailyEasy.dll"));
-        start.ArgumentList.Add(probe ? "--test-desktop" : "--run");
-        if (!probe) start.ArgumentList.Add(string.Join(",", games));
+        start.ArgumentList.Add("--run");
+        start.ArgumentList.Add(string.Join(",", games));
         using var process = Process.Start(start) ?? throw new Win32Exception("无法请求管理员权限。");
         Current.Shutdown();
     }

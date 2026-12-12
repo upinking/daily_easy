@@ -41,20 +41,6 @@ public class WindowTests
     }
 
     [Fact]
-    public void HomeWithoutListenerAndRealDisconnectCodesAreExplained()
-    {
-        Assert.Contains("家庭版", DesktopDiagnostics.Check("CoreCountrySpecific", 3389, false));
-        Assert.Null(DesktopDiagnostics.Check("Professional", 3389, false));
-        Assert.Null(DesktopDiagnostics.Check("Core", 3389, true));
-        Assert.Null(DesktopDiagnostics.Check("Core", 3389, null));
-        var message = DesktopDiagnostics.Describe(516, unchecked((int)0x80070005), 0, 3389, false);
-        Assert.Contains("516", message);
-        Assert.Contains("0x80070005", message);
-        Assert.Contains("3389", message);
-        Assert.DoesNotContain("（0）", DesktopDiagnostics.Describe(null, null, 0, 3389, true));
-    }
-
-    [Fact]
     public void PagesRenderAndSettingsRoundTrip()
     {
         Exception? error = null;
@@ -93,17 +79,10 @@ public class WindowTests
 
                 Render("Home");
                 CheckCorners(window);
-                if (DesktopDiagnostics.Preflight() != null)
-                {
-                    ((Button)window.FindName("TestDesktop")).RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
-                    Render("Preflight");
-                    Assert.Equal("后台桌面不可用", ((TextBlock)window.FindName("Caption")).Text);
-                }
-                Assert.True(store.Background);
-                var mode = (ComboBox)window.FindName("Mode");
-                mode.SelectedIndex = 1;
-                Assert.False(store.Background);
-                mode.SelectedIndex = 0;
+                Assert.Null(window.FindName("Mode"));
+                Assert.Null(window.FindName("TestDesktop"));
+                Assert.Null(window.FindName("SeatGuide"));
+                Assert.Contains("前台运行", ((TextBlock)window.FindName("InputHint")).Text);
                 Assert.Equal(3, ((ItemsControl)window.FindName("Cards")).Items.Count);
                 ((RadioButton)window.FindName("SettingsTab")).IsChecked = true;
                 Render("Settings");
@@ -125,11 +104,6 @@ public class WindowTests
                 ((RadioButton)window.FindName("HomeTab")).IsChecked = true;
                 Render("Small");
                 CheckCorners(window);
-                using (var session = new BackgroundDesktop())
-                {
-                    session.Prepare();
-                    Assert.False(session.Ready);
-                }
                 window.Close();
                 app.Shutdown();
                 temp.Delete(true);

@@ -135,10 +135,10 @@ public sealed class WindowsSession(GameSettings game, Profile profile) : ISessio
         while (!process.HasExited)
         {
             token.ThrowIfCancellationRequested();
-            // BetterGI stays open after a plan. The other launchers exit after their own cleanup.
-            if (game.Game == Game.Genshin && evidence.ReadResult() is { } plan)
+            // MaaEnd can stay in the tray when the launch pre-task fails.
+            if (game.Game is Game.Genshin or Game.Endfield && evidence.ReadResult() is { } plan)
             {
-                if (profile.Classic) await Task.Delay(2500, token);
+                if (profile.Classic || game.Game == Game.Endfield) await Task.Delay(2500, token);
                 return plan;
             }
             await Task.Delay(1000, token);
@@ -168,10 +168,39 @@ public sealed class WindowsSession(GameSettings game, Profile profile) : ISessio
         return true;
     }
 
+    async Task<bool> CloseTool(Process process)
+    {
+        if (await RequestClose(process)) return true;
+        if (game.Game != Game.Endfield) return false;
+
+        // A stop requested at startup can precede the final pre-task log by several seconds.
+        // Never terminate by process name, or when a task could still be operating the game.
+        using var current = Process.GetCurrentProcess();
+        for (var retry = 0; retry <= 20; retry++)
+        {
+            if (process.HasExited) return true;
+            if (evidence.ReadResult() != null && evidence.MaaStartFailed &&
+                !Running("Endfield") && !Running("go-service") && !Running("cpp-algo"))
+            {
+                try
+                {
+                    if (process.SessionId != current.SessionId || process.StartTime.ToUniversalTime() < launched ||
+                        !string.Equals(process.MainModule?.FileName, game.ToolPath, StringComparison.OrdinalIgnoreCase))
+                        return false;
+                    process.Kill();
+                    return await Task.Run(() => process.WaitForExit(5000));
+                }
+                catch (InvalidOperationException) when (process.HasExited) { return true; }
+            }
+            if (retry < 20) await Task.Delay(500);
+        }
+        return process.HasExited;
+    }
+
     public async Task<string?> Close()
     {
         if (tool == null) return null;
-        if (!await RequestClose(tool))
+        if (!await CloseTool(tool))
             return game.Game == Game.Zenless ? "一条龙仍在运行，请使用它的停止快捷键（默认 F10）。"
                 : $"{game.Game.Tool()} 仍在运行，请在原工具中停止任务并退出。";
         var toolName = Path.GetFileNameWithoutExtension(game.ToolPath);
