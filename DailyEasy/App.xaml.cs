@@ -22,13 +22,13 @@ public partial class App : Application
         catch (AbandonedMutexException) { ownsMutex = true; }
         catch (UnauthorizedAccessException)
         {
-            MessageBox.Show("请先退出以管理员身份打开的 Daily Easy，然后重新打开。", "Daily Easy");
+            MessageBox.Show("Daily Easy 正在以管理员身份运行。如果已最小化，请双击系统托盘中的图标恢复窗口。", "Daily Easy");
             Shutdown();
             return;
         }
         if (!ownsMutex)
         {
-            MessageBox.Show("Daily Easy 已打开，请在原窗口操作。", "Daily Easy");
+            MessageBox.Show("Daily Easy 已打开。如果已最小化，请双击系统托盘中的图标恢复窗口。", "Daily Easy");
             Shutdown();
             return;
         }

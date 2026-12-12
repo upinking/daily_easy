@@ -8,6 +8,7 @@ using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Threading;
 using Microsoft.Win32;
+using Forms = System.Windows.Forms;
 
 namespace DailyEasy;
 
@@ -20,6 +21,8 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     readonly DispatcherTimer toastTimer = new() { Interval = TimeSpan.FromSeconds(5) };
     readonly DispatcherTimer clock = new() { Interval = TimeSpan.FromSeconds(1) };
     readonly Stopwatch elapsed = new();
+    readonly Forms.NotifyIcon tray;
+    WindowState restoreState = WindowState.Normal;
     GameCard editing;
     Point? dragStart;
     CancellationTokenSource? cancellation;
@@ -36,6 +39,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         history = new(store.LoadHistory());
         editing = games[0];
         InitializeComponent();
+        tray = CreateTrayIcon();
         DataContext = this;
         Cards.ItemsSource = Picker.ItemsSource = games;
         Records.ItemsSource = history;
@@ -87,8 +91,56 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
     void WindowChanged(object? sender, EventArgs e)
     {
+        if (WindowState == WindowState.Minimized)
+        {
+            Hide();
+            return;
+        }
+        restoreState = WindowState;
         Root.Margin = WindowState == WindowState.Maximized ? new Thickness(8) : new Thickness(0);
         MaxButton.Content = WindowState == WindowState.Maximized ? "\uE923" : "\uE922";
+    }
+
+    Forms.NotifyIcon CreateTrayIcon()
+    {
+        using var stream = Application.GetResourceStream(
+            new Uri("pack://application:,,,/DailyEasy;component/Assets/DailyEasy.ico")).Stream;
+        var menu = new Forms.ContextMenuStrip();
+        menu.Items.Add("打开 Daily Easy", null, (_, _) => RestoreFromTray());
+        menu.Items.Add("退出", null, (_, _) =>
+        {
+            if (!Idle) RestoreFromTray();
+            Close();
+        });
+        var icon = new Forms.NotifyIcon
+        {
+            Icon = new System.Drawing.Icon(stream, 32, 32),
+            Text = "Daily Easy · 双击恢复窗口",
+            ContextMenuStrip = menu,
+            Visible = true
+        };
+        icon.MouseDoubleClick += (_, e) =>
+        {
+            if (e.Button == Forms.MouseButtons.Left) RestoreFromTray();
+        };
+        return icon;
+    }
+
+    void RestoreFromTray()
+    {
+        var state = restoreState;
+        Show();
+        WindowState = state;
+        Activate();
+    }
+
+    protected override void OnClosed(EventArgs e)
+    {
+        tray.Visible = false;
+        tray.ContextMenuStrip?.Dispose();
+        tray.Icon?.Dispose();
+        tray.Dispose();
+        base.OnClosed(e);
     }
 
     void Exit(object sender, RoutedEventArgs e) => Close();

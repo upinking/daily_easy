@@ -7,6 +7,8 @@ using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using System.Windows.Interop;
 using System.Runtime.InteropServices;
+using System.Reflection;
+using Forms = System.Windows.Forms;
 using Xunit;
 
 namespace DailyEasy.Tests;
@@ -104,7 +106,44 @@ public class WindowTests
                 ((RadioButton)window.FindName("HomeTab")).IsChecked = true;
                 Render("Small");
                 CheckCorners(window);
-                window.Close();
+                var tray = Assert.IsType<Forms.NotifyIcon>(typeof(MainWindow)
+                    .GetField("tray", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(window));
+                Assert.True(tray.Visible);
+                ((Button)window.FindName("MinButton")).RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                window.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                Assert.False(window.IsVisible);
+                Assert.True(tray.Visible);
+                Assert.NotNull(tray.Icon);
+                // Exercise the real NotifyIcon event, including its mouse button filter.
+                void DoubleClick(Forms.MouseButtons button) => typeof(Forms.NotifyIcon)
+                    .GetMethod("OnMouseDoubleClick", BindingFlags.Instance | BindingFlags.NonPublic)!
+                    .Invoke(tray, [new Forms.MouseEventArgs(button, 2, 0, 0, 0)]);
+                DoubleClick(Forms.MouseButtons.Right);
+                Assert.False(window.IsVisible);
+                DoubleClick(Forms.MouseButtons.Left);
+                window.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                Assert.True(window.IsVisible);
+                Assert.Equal(WindowState.Normal, window.WindowState);
+                Assert.True(tray.Visible);
+                window.WindowState = WindowState.Minimized;
+                window.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                Assert.True(tray.Visible);
+                tray.ContextMenuStrip!.Items[0].PerformClick();
+                Assert.True(window.IsVisible);
+                Assert.True(tray.Visible);
+                window.WindowState = WindowState.Maximized;
+                Assert.True(tray.Visible);
+                window.WindowState = WindowState.Minimized;
+                Assert.True(tray.Visible);
+                DoubleClick(Forms.MouseButtons.Left);
+                Assert.Equal(WindowState.Maximized, window.WindowState);
+                Assert.True(window.IsVisible);
+                Assert.True(tray.Visible);
+                window.WindowState = WindowState.Minimized;
+                Assert.True(tray.Visible);
+                tray.ContextMenuStrip.Items[1].PerformClick();
+                Assert.False(tray.Visible);
+                Assert.Empty(app.Windows.Cast<Window>());
                 app.Shutdown();
                 temp.Delete(true);
             }

@@ -86,6 +86,28 @@ public sealed class QueueTests : IDisposable
     }
 
     [Fact]
+    public void BetterGiReportsOnlyCurrentRunTaskResolutionErrors()
+    {
+        var profile = new Profile("classic:默认配置", "默认配置", "");
+        const string header = "[13:14:57.615] [ERR] [Primary:S1:P10992:T1797052419788] BetterGI\r\n";
+        const string failure = "游戏窗口分辨率不是 16:9 ！当前分辨率为 2560x1600 , 非 16:9 分辨率的游戏无法正常使用自动秘境功能 !\r\n";
+        var log = FileAt("log/better-genshin-impact20261212.log", header + failure);
+        var evidence = new RunEvidence(games[0], profile) { ProcessId = 10992 };
+        File.AppendAllText(log, header + failure + "启用一条龙配置：默认配置\r\n当前游戏分辨率不是16:9\r\n");
+        File.AppendAllText(log, header.Replace("10992", "6980") + failure);
+        Assert.Null(evidence.ReadResult());
+        var split = failure.IndexOf("x1600", StringComparison.Ordinal);
+        File.AppendAllText(log, header + failure[..split]);
+        Assert.Null(evidence.ReadResult());
+        File.AppendAllText(log, failure[split..]);
+        var result = evidence.ReadResult()!;
+        Assert.Equal(Outcome.Failed, result.Outcome);
+        Assert.Equal(Path.GetFullPath(log), result.Log);
+        Assert.Contains("2560x1600", result.Message);
+        Assert.Contains("1080P", result.Message);
+    }
+
+    [Fact]
     public void BetterGiFiltersOldAndForeignResultsAndKeepsLastAttempt()
     {
         void Write(string id, string source, int outcome) =>
@@ -129,6 +151,34 @@ public sealed class QueueTests : IDisposable
         Assert.Equal(result, monitor.ReadResult());
         File.AppendAllText(file, "[Task] 实例 快速 日常: 执行预任务: agent/go-service\n");
         Assert.Null(monitor.ReadResult());
+    }
+
+    [Fact]
+    public void LimitedQueryChecksTheExactExecutable()
+    {
+        using var process = System.Diagnostics.Process.GetCurrentProcess();
+        Assert.True(WindowsSession.MatchesPath(process, Environment.ProcessPath!));
+        Assert.False(WindowsSession.MatchesPath(process, games[1].ClientPath));
+    }
+
+    [Fact]
+    public void MaaEndResolutionStopIsNotAManualCancellation()
+    {
+        void Write(string id, string message) => FileAt("history/fast.json", JsonSerializer.Serialize(new[] {
+            new { id, startedAt = DateTimeOffset.Now, endedAt = DateTimeOffset.Now, result = "stopped",
+                logs = new[] { new { message } }, tasks = new[] { new { name = "拜访好友", status = "cancelled" } } }
+        }));
+        const string failure = "resolution check failed actual_ratio=1.6 height=1600 scaled_height=720 scaled_width=1152 stop_task=true target_width=1280 width=2560";
+        Write("old", failure);
+        var monitor = new RunEvidence(games[1], Tools.Inspect(games[1]).Selected!);
+        Assert.Null(monitor.ReadResult());
+        Write("manual", "任务已取消");
+        Assert.Equal(Outcome.Cancelled, monitor.ReadResult()!.Outcome);
+        Write("new", failure);
+        var result = monitor.ReadResult()!;
+        Assert.Equal(Outcome.Failed, result.Outcome);
+        Assert.Contains("2560×1600", result.Message);
+        Assert.Contains("1920×1080", result.Message);
     }
 
     [Fact]

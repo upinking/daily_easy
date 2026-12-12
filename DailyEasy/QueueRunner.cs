@@ -1,4 +1,8 @@
 using System.Diagnostics;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.Text;
+using Microsoft.Win32.SafeHandles;
 
 namespace DailyEasy;
 
@@ -70,7 +74,9 @@ public sealed class QueueRunner(Func<GameSettings, Profile, ISession> factory,
         if (session is null) return result;
         using (session)
         {
-            progress.Report(new(game.Game, "收尾中", "等待自动化工具和游戏退出"));
+            var closing = result.Outcome == Outcome.Success ? "等待自动化工具和游戏退出"
+                : $"{result.Message}。等待工具和游戏退出";
+            progress.Report(new(game.Game, "收尾中", closing));
             while (true)
             {
                 string? issue;
@@ -104,13 +110,31 @@ public sealed class WindowsSession(GameSettings game, Profile profile) : ISessio
         return null;
     }
 
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern SafeProcessHandle OpenProcess(uint access, bool inherit, int pid);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern bool QueryFullProcessImageName(SafeProcessHandle process, uint flags, StringBuilder path, ref int length);
+
+    // Reading the main module requires VM_READ. Checking the executable path needs only limited query rights.
+    internal static bool MatchesPath(Process process, string expected)
+    {
+        const uint queryLimitedInformation = 0x1000;
+        using var handle = OpenProcess(queryLimitedInformation, false, process.Id);
+        if (handle.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
+        var path = new StringBuilder(32768);
+        int length = path.Capacity;
+        if (!QueryFullProcessImageName(handle, 0, path, ref length))
+            throw new Win32Exception(Marshal.GetLastWin32Error());
+        return string.Equals(path.ToString(), expected, StringComparison.OrdinalIgnoreCase);
+    }
+
     static bool Running(string name, string? exactPath = null)
     {
         var processes = Process.GetProcessesByName(name);
         try
         {
-            return processes.Any(p => !p.HasExited && (exactPath == null ||
-                string.Equals(p.MainModule?.FileName, exactPath, StringComparison.OrdinalIgnoreCase)));
+            return processes.Any(p => !p.HasExited && (exactPath == null || MatchesPath(p, exactPath)));
         }
         finally { foreach (var process in processes) process.Dispose(); }
     }
@@ -226,11 +250,18 @@ public sealed class WindowsSession(GameSettings game, Profile profile) : ISessio
         {
             foreach (var client in clients)
             {
-                if (client.HasExited) continue;
-                if (client.SessionId != current.SessionId || client.StartTime.ToUniversalTime() < launched ||
-                    !string.Equals(client.MainModule?.FileName, game.ClientPath, StringComparison.OrdinalIgnoreCase))
-                    return $"发现其他 {name} 实例，请手动确认并退出。";
-                if (!await RequestClose(client)) return $"请在{game.Game.Title()}中确认退出游戏。";
+                try
+                {
+                    if (client.HasExited) continue;
+                    if (client.SessionId != current.SessionId || client.StartTime.ToUniversalTime() < launched ||
+                        !MatchesPath(client, game.ClientPath))
+                        return $"发现其他 {name} 实例，请手动确认并退出。";
+                    if (!await RequestClose(client)) return $"请在{game.Game.Title()}中确认退出游戏。";
+                }
+                catch (Win32Exception ex) when (ex.NativeErrorCode == 5)
+                {
+                    return $"Windows 拒绝访问{game.Game.Title()}，请在游戏内退出，队列将自动继续。";
+                }
             }
         }
         finally { foreach (var client in clients) client.Dispose(); }

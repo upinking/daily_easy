@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using YamlDotNet.Core;
 
 namespace DailyEasy;
@@ -116,6 +117,14 @@ public sealed class RunEvidence
                     started = true;
                 }
                 if (!started) continue;
+                // Ignore the initial overlay's size warning. A task rejection includes the measured dimensions.
+                if (line.StartsWith("游戏窗口分辨率不是", StringComparison.Ordinal))
+                {
+                    var size = Regex.Match(line, @"不是\s*16:9\s*[！!]\s*当前分辨率为\s*(\d{3,5}[xX×]\d{3,5})");
+                    if (size.Success)
+                        return classicResult = new(Outcome.Failed,
+                            $"原神画面 {size.Groups[1].Value} 不符合 16:9，请在 BetterGI 的启动参数中选择「1080P 窗口」", file);
+                }
                 if (line.Contains("没有配置,退出执行") || line.Contains("命令行启动一条龙失败"))
                     return classicResult = new(Outcome.Failed, "BetterGI 未能启动一条龙", file);
                 if (line.StartsWith("启用一条龙任务的数量:"))
@@ -208,7 +217,19 @@ public sealed class RunEvidence
                 !DateTimeOffset.TryParse(run.Field("startedAt"), out var time) || time < start.AddMilliseconds(-1) ||
                 !DateTimeOffset.TryParse(run.Field("endedAt"), out _)) continue;
             var tasks = run.ArrayOf("tasks").ToList();
-            if (run.Field("result") == "stopped") return new(Outcome.Cancelled, "MaaEnd 已中止任务", path);
+            if (run.Field("result") is "stopped" or "failed")
+            {
+                foreach (var entry in run.ArrayOf("logs"))
+                {
+                    var message = entry.Field("message");
+                    if (!message.Contains("resolution check failed") || !message.Contains("stop_task=true")) continue;
+                    var width = Regex.Match(message, @"\bwidth=(\d{3,5})\b");
+                    var height = Regex.Match(message, @"\bheight=(\d{3,5})\b");
+                    var size = width.Success && height.Success ? $" {width.Groups[1].Value}×{height.Groups[1].Value}" : "";
+                    return new(Outcome.Failed, $"终末地分辨率{size} 不符合要求，MaaEnd 已停止。请关闭游戏后用 1920×1080 窗口重试", path);
+                }
+                if (run.Field("result") == "stopped") return new(Outcome.Cancelled, "MaaEnd 已中止任务", path);
+            }
             var failures = tasks.Where(t => t.Field("status") == "failed").Select(t => t.Field("name")).ToList();
             if (failures.Count > 0)
                 return new(tasks.Any(t => t.Field("status") == "succeeded") ? Outcome.Partial : Outcome.Failed,
