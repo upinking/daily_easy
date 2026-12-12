@@ -25,9 +25,9 @@
                     <RadioButton x:Name="SettingsTab" Style="{StaticResource Nav}" Content="设置" Tag="&#xE713;" Checked="Navigate"/>
                 </StackPanel>
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,0,15,0" WindowChrome.IsHitTestVisibleInChrome="True">
-                    <Button x:Name="MinButton" Style="{StaticResource Glyph}" FontSize="13" Content="&#xE921;" Click="Minimize" ToolTip="最小化到系统托盘，双击图标恢复"/>
+                    <Button x:Name="MinButton" Style="{StaticResource Glyph}" FontSize="13" Content="&#xE921;" Click="Minimize" ToolTip="最小化到系统托盘，单击图标恢复"/>
                     <Button x:Name="MaxButton" Style="{StaticResource Glyph}" FontSize="12" Content="&#xE922;" Click="Maximize" ToolTip="最大化或还原"/>
-                    <Button Style="{StaticResource Glyph}" FontSize="14" Content="&#xE8BB;" Click="Exit" ToolTip="关闭"/>
+                    <Button x:Name="CloseButton" Style="{StaticResource Glyph}" FontSize="14" Content="&#xE8BB;" Click="Minimize" ToolTip="收起到系统托盘，右键图标可退出"/>
                 </StackPanel>
             </Grid>
         </Border>

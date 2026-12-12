@@ -45,7 +45,8 @@ public sealed record RunItem(Game Game, string Profile, DateTimeOffset Start, Da
 
 public sealed record Batch(DateTimeOffset Start, List<RunItem> Items, bool Stopped = false)
 {
-    public string Title => Items.Count == 1 ? Items[0].Name : $"{Items.Count} 款游戏";
+    public Guid? RunId { get; init; }
+    public string Title => Items.Count == 0 ? "启动前停止" : Items.Count == 1 ? Items[0].Name : $"{Items.Count} 款游戏";
     public string Time => Start.LocalDateTime.ToString("yyyy.MM.dd   HH:mm");
     public string Summary => $"完成 {Items.Count(i => i.Result.Outcome == Outcome.Success)} / {Items.Count}" +
                              (Stopped ? "   ·   已停止" : "");
@@ -98,6 +99,7 @@ public static class Games
 
 public sealed class LocalStore(string root)
 {
+    public static LocalStore Default() => new(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DailyEasy"));
     static readonly JsonSerializerOptions Json = new() { WriteIndented = true, IgnoreReadOnlyProperties = true, Converters = { new JsonStringEnumConverter() } };
     public string Root => root;
     public List<GameSettings> LoadSettings()

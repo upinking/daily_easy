@@ -98,6 +98,7 @@ public sealed class QueueRunner(Func<GameSettings, Profile, ISession> factory,
 public sealed class WindowsSession(GameSettings game, Profile profile) : ISession
 {
     readonly RunEvidence evidence = new(game, profile);
+    ZenlessDisplay? display;
     Process? tool;
     DateTime launched;
     static readonly string[] ToolNames = ["BetterGI", "MaaEnd", "mxu", "OneDragon-RuntimeLauncher", "OneDragon-Launcher"];
@@ -148,6 +149,7 @@ public sealed class WindowsSession(GameSettings game, Profile profile) : ISessio
             CreateNoWindow = true
         };
         foreach (var arg in Tools.Arguments(game.Game, profile)) info.ArgumentList.Add(arg);
+        if (game.Game == Game.Zenless) display = ZenlessDisplay.Capture();
         launched = DateTime.UtcNow;
         tool = Process.Start(info) ?? throw new InvalidOperationException("工具启动失败");
         evidence.ProcessId = tool.Id;
@@ -266,7 +268,10 @@ public sealed class WindowsSession(GameSettings game, Profile profile) : ISessio
         }
         finally { foreach (var client in clients) client.Dispose(); }
         await Task.Delay(700);
-        return Running(name) || Running(toolName) ? "游戏或工具仍在运行，请关闭后再继续。" : null;
+        if (Running(name) || Running(toolName)) return "游戏或工具仍在运行，请关闭后再继续。";
+        try { display?.Restore(); }
+        catch (Exception ex) { return $"绝区零已退出，恢复全屏设置失败：{ex.Message}"; }
+        return null;
     }
 
     public void Dispose() => tool?.Dispose();

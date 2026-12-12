@@ -115,11 +115,11 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         var icon = new Forms.NotifyIcon
         {
             Icon = new System.Drawing.Icon(stream, 32, 32),
-            Text = "Daily Easy · 双击恢复窗口",
+            Text = "Daily Easy · 单击打开，右键查看菜单",
             ContextMenuStrip = menu,
             Visible = true
         };
-        icon.MouseDoubleClick += (_, e) =>
+        icon.MouseClick += (_, e) =>
         {
             if (e.Button == Forms.MouseButtons.Left) RestoreFromTray();
         };
@@ -131,7 +131,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         var state = restoreState;
         Show();
         WindowState = state;
-        Activate();
+        if (ShowActivated) Activate();
     }
 
     protected override void OnClosed(EventArgs e)
@@ -143,7 +143,6 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         base.OnClosed(e);
     }
 
-    void Exit(object sender, RoutedEventArgs e) => Close();
     void ResizeDashboard(object sender, SizeChangedEventArgs e)
     {
         bool compact = e.NewSize.Height < 725;
@@ -367,7 +366,8 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
     void RetryBatch(object sender, RoutedEventArgs e) => Begin(((Batch)((Button)sender).DataContext).Retry.ToArray());
     void StartQueue(object sender, RoutedEventArgs e) => Begin(games.Select(g => g.Game).ToArray());
-    void Stop(object sender, RoutedEventArgs e)
+    void Stop(object sender, RoutedEventArgs e) => RequestStop();
+    void RequestStop()
     {
         StopButton.IsEnabled = false;
         Caption.Text = "正在停止队列并等待当前工具退出…";
@@ -439,28 +439,52 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         Caption.Text = $"{card.Name}  ·  {card.Stage}";
     }
 
-    public async void Begin(Game[] requested)
+    Guid? activeRun;
+    Game[] selectedGames = [];
+    internal bool HandingOver { get; private set; }
+
+    public void Begin(Game[] requested, Guid? id = null)
     {
-        if (!Idle) return;
+        Start(requested, id ?? Guid.NewGuid());
+        if (HandingOver) Application.Current.Shutdown();
+    }
+
+    Reply Start(Game[] requested, Guid id)
+    {
+        if (!Idle || HandingOver) return Reply.Fail(4, "队列忙碌中", new { runId = activeRun });
         HomeTab.IsChecked = true;
         InspectAll();
         var selection = games.Where(g => requested.Contains(g.Game)).ToList();
-        if (selection.Count == 0) return;
+        if (selection.Count == 0) return Reply.Fail(2, "请选择要运行的游戏");
         if (selection.FirstOrDefault(g => !g.Check.Ready) is { } missing)
         {
             DisplayChecks();
             Edit(missing);
             ShowMessage($"运行前请先配置{missing.Name}。{missing.Check.Issue}");
-            return;
+            return Reply.Fail(3, missing.Check.Issue, new { missing.Game });
         }
-        if (!SaveSettings()) return;
+        if (!SaveSettings()) return Reply.Fail(5, "保存设置失败");
+        var ordered = selection.Select(g => g.Game).ToArray();
         if (!App.Elevated)
         {
-            try { App.Elevate(requested); }
-            catch (Win32Exception) { ShowMessage("启动已取消。运行游戏工具时需要管理员权限。"); }
-            return;
+            try { App.Elevate(ordered, id); }
+            catch (Win32Exception ex)
+            {
+                ShowMessage("启动已取消。运行游戏工具时需要管理员权限。");
+                return Reply.Fail(5, ex.Message);
+            }
+            HandingOver = true;
+            return Reply.Success(new { runId = id, state = "starting", games = ordered });
         }
 
+        activeRun = id;
+        selectedGames = ordered;
+        _ = RunSelection(selection, id);
+        return Reply.Success(new { runId = id, state = "running", games = ordered });
+    }
+
+    async Task RunSelection(List<GameCard> selection, Guid id)
+    {
         activities.Clear();
         HideMessage();
         SetRunning(true);
@@ -475,14 +499,14 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         {
             var queue = selection.Select(c => c.Settings).ToArray();
             var runner = new QueueRunner((g, p) => new WindowsSession(g, p), WindowsSession.Conflict, WaitForUser, new Progress<Update>(OnUpdate));
-            var batch = await Task.Run(() => runner.Run(queue, source.Token));
+            var batch = (await Task.Run(() => runner.Run(queue, source.Token))) with { RunId = id };
             var outstanding = batch.Items.Where(i => i.Result.Outcome != Outcome.Success).Select(i => i.Name).ToArray();
             var label = batch.Stopped ? "队列已停止" : "队列已结束";
             var summary = $"{label}，完成 {batch.Items.Count - outstanding.Length} / {selection.Count}";
             Caption.Text = summary;
             if (outstanding.Length > 0) summary += $"。未完成或待核验：{string.Join("、", outstanding)}";
             AddActivity(new("队列", summary, outstanding.Length > 0 || batch.Stopped ? GameCard.Amber : GameCard.Green));
-            if (batch.Items.Count > 0)
+            if (batch.Items.Count > 0 || batch.Stopped)
             {
                 history.Insert(0, batch);
                 Empty.Visibility = Visibility.Collapsed;
@@ -506,6 +530,42 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             elapsed.Stop();
             SetRunning(false);
             cancellation = null;
+            activeRun = null;
+            selectedGames = [];
+        }
+    }
+
+    internal Reply Control(string[] args)
+    {
+        if (!Commands.Valid(args)) return Reply.Fail(2, "无效命令");
+        switch (args[0])
+        {
+            case "status":
+                var state = Idle ? "idle" : cancellation?.IsCancellationRequested == true ? "stopping"
+                    : resume != null ? "paused" : "running";
+                return Reply.Success(new
+                {
+                    state, runId = activeRun, visible = IsVisible, elevated = App.Elevated,
+                    current = games.FirstOrDefault(g => g.Active)?.Game,
+                    queue = games.Where(g => selectedGames.Contains(g.Game)).Select(g => new { g.Game, g.Stage }).ToArray(),
+                    message = resume == null ? Caption.Text : BlockText.Text,
+                    recent = activities.TakeLast(5).Select(a => new { a.Time, a.Source, a.Text }).ToArray()
+                });
+            case "run":
+                return Start(Commands.SelectGames(args[1..]), Guid.NewGuid());
+            case "stop":
+                if (Idle || (args.Length == 2 && activeRun != Guid.Parse(args[1])))
+                    return Reply.Fail(4, "没有匹配的运行中队列");
+                RequestStop();
+                return Reply.Success(new { state = "stopping", runId = activeRun });
+            case "show":
+                RestoreFromTray();
+                return Reply.Success(new { visible = IsVisible });
+            case "hide":
+                if (IsVisible) WindowState = WindowState.Minimized;
+                return Reply.Success(new { visible = IsVisible });
+            default:
+                return Reply.Fail(2, "只读命令请通过 daily.exe 查询");
         }
     }
 }

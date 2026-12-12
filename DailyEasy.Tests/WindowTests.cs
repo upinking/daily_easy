@@ -8,6 +8,9 @@ using System.Windows.Threading;
 using System.Windows.Interop;
 using System.Runtime.InteropServices;
 using System.Reflection;
+using System.IO.Pipes;
+using System.Security.Principal;
+using System.Text.Json;
 using Forms = System.Windows.Forms;
 using Xunit;
 
@@ -40,6 +43,40 @@ public class WindowTests
             Assert.True(PtInRegion(region, 1, height / 2));
         }
         finally { DeleteObject(region); }
+    }
+
+    static void CheckCommandPipe(MainWindow window)
+    {
+        var name = "DailyEasy.Test." + Guid.NewGuid().ToString("N");
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        var frame = new DispatcherFrame();
+        var server = Task.Run(() => CommandServer.Listen(window, timeout.Token, name));
+        var client = Task.Run(async () =>
+        {
+            async Task<JsonElement> Send(params string[] args)
+            {
+                using var pipe = new NamedPipeClientStream(".", name, PipeDirection.InOut,
+                    PipeOptions.Asynchronous, TokenImpersonationLevel.Anonymous);
+                await pipe.ConnectAsync(timeout.Token);
+                await pipe.WriteAsync(JsonSerializer.SerializeToUtf8Bytes(args), timeout.Token);
+                using var reader = new StreamReader(pipe);
+                var line = await reader.ReadLineAsync(timeout.Token);
+                return JsonSerializer.Deserialize<JsonElement>(line!);
+            }
+            try
+            {
+                var status = await Send("status");
+                Assert.Equal("idle", status.GetProperty("data").GetProperty("state").GetString());
+                Assert.Equal(2, (await Send("run", "bad.exe")).GetProperty("code").GetInt32());
+                Assert.Equal(4, (await Send("stop")).GetProperty("code").GetInt32());
+                Assert.False((await Send("hide")).GetProperty("data").GetProperty("visible").GetBoolean());
+                Assert.True((await Send("show")).GetProperty("data").GetProperty("visible").GetBoolean());
+            }
+            finally { timeout.Cancel(); frame.Continue = false; }
+        });
+        Dispatcher.PushFrame(frame);
+        client.GetAwaiter().GetResult();
+        Assert.True(server.Wait(2000));
     }
 
     [Fact]
@@ -106,6 +143,7 @@ public class WindowTests
                 ((RadioButton)window.FindName("HomeTab")).IsChecked = true;
                 Render("Small");
                 CheckCorners(window);
+                CheckCommandPipe(window);
                 var tray = Assert.IsType<Forms.NotifyIcon>(typeof(MainWindow)
                     .GetField("tray", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(window));
                 Assert.True(tray.Visible);
@@ -115,12 +153,12 @@ public class WindowTests
                 Assert.True(tray.Visible);
                 Assert.NotNull(tray.Icon);
                 // Exercise the real NotifyIcon event, including its mouse button filter.
-                void DoubleClick(Forms.MouseButtons button) => typeof(Forms.NotifyIcon)
-                    .GetMethod("OnMouseDoubleClick", BindingFlags.Instance | BindingFlags.NonPublic)!
-                    .Invoke(tray, [new Forms.MouseEventArgs(button, 2, 0, 0, 0)]);
-                DoubleClick(Forms.MouseButtons.Right);
+                void TrayClick(Forms.MouseButtons button) => typeof(Forms.NotifyIcon)
+                    .GetMethod("OnMouseClick", BindingFlags.Instance | BindingFlags.NonPublic)!
+                    .Invoke(tray, [new Forms.MouseEventArgs(button, 1, 0, 0, 0)]);
+                TrayClick(Forms.MouseButtons.Right);
                 Assert.False(window.IsVisible);
-                DoubleClick(Forms.MouseButtons.Left);
+                TrayClick(Forms.MouseButtons.Left);
                 window.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
                 Assert.True(window.IsVisible);
                 Assert.Equal(WindowState.Normal, window.WindowState);
@@ -133,9 +171,11 @@ public class WindowTests
                 Assert.True(tray.Visible);
                 window.WindowState = WindowState.Maximized;
                 Assert.True(tray.Visible);
-                window.WindowState = WindowState.Minimized;
+                ((Button)window.FindName("CloseButton")).RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                window.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+                Assert.False(window.IsVisible);
                 Assert.True(tray.Visible);
-                DoubleClick(Forms.MouseButtons.Left);
+                TrayClick(Forms.MouseButtons.Left);
                 Assert.Equal(WindowState.Maximized, window.WindowState);
                 Assert.True(window.IsVisible);
                 Assert.True(tray.Visible);
