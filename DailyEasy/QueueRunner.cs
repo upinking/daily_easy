@@ -1,0 +1,213 @@
+using System.Diagnostics;
+
+namespace DailyEasy;
+
+public record Update(Game Game, string Stage, string Message, RunItem? Item = null);
+
+public interface ISession : IDisposable
+{
+    void Launch();
+    Task<Result> Watch(CancellationToken token);
+    Task<string?> Close();
+}
+
+public sealed class QueueRunner(Func<GameSettings, Profile, ISession> factory,
+    Func<string?> conflict, Func<string, CancellationToken, Task> pause,
+    IProgress<Update> progress)
+{
+    public async Task<Batch> Run(IReadOnlyList<GameSettings> games, CancellationToken token)
+    {
+        var batch = new Batch(DateTimeOffset.Now, []);
+        foreach (var game in games)
+        {
+            if (token.IsCancellationRequested) break;
+            var check = Tools.Inspect(game);
+            var stage = DateTimeOffset.Now;
+            Result result;
+            if (!check.Ready)
+                result = new(Outcome.NotReady, check.Issue);
+            else
+            {
+                try
+                {
+                    while (conflict() is { } issue) await pause(issue, token);
+                    token.ThrowIfCancellationRequested();
+                    stage = DateTimeOffset.Now;
+                    result = await Execute(game, check.Selected!, token);
+                }
+                catch (OperationCanceledException) when (token.IsCancellationRequested) { break; }
+            }
+            var item = new RunItem(game.Game, check.Selected?.Name ?? "未选择方案", stage, DateTimeOffset.Now, result);
+            batch.Items.Add(item);
+            progress.Report(new(game.Game, result.Label, result.Message, item));
+        }
+        return batch with { Stopped = token.IsCancellationRequested };
+    }
+
+    async Task<Result> Execute(GameSettings game, Profile profile, CancellationToken token)
+    {
+        progress.Report(new(game.Game, "运行中", $"启动 {game.Game.Tool()} · {profile.Name}"));
+        ISession? session = null;
+        Result result;
+        try
+        {
+            session = factory(game, profile);
+            session.Launch();
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
+            limit.CancelAfter(TimeSpan.FromMinutes(game.Minutes));
+            result = await session.Watch(limit.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            result = token.IsCancellationRequested ? new(Outcome.Cancelled, "已手动停止")
+                : new(Outcome.TimedOut, $"已超过 {game.Minutes} 分钟时限");
+        }
+        catch (Exception e)
+        {
+            result = new(Outcome.Failed, $"执行异常：{e.Message}");
+        }
+
+        if (session is null) return result;
+        using (session)
+        {
+            progress.Report(new(game.Game, "收尾中", "等待自动化工具和游戏退出"));
+            while (true)
+            {
+                string? issue;
+                try { issue = await session.Close(); }
+                catch (Exception e) { issue = $"无法确认进程状态：{e.Message}"; }
+                if (issue == null) return result;
+                if (token.IsCancellationRequested)
+                    return new(Outcome.Cancelled, $"队列已停止。{issue}", result.Log);
+                try { await pause(issue, token); }
+                catch (OperationCanceledException)
+                {
+                    return new(Outcome.Cancelled, $"队列已停止。{issue}", result.Log);
+                }
+            }
+        }
+    }
+}
+
+public sealed class WindowsSession(GameSettings game, Profile profile) : ISession
+{
+    readonly RunEvidence evidence = new(game, profile);
+    Process? tool;
+    DateTime launched;
+    static readonly string[] ToolNames = ["BetterGI", "MaaEnd", "mxu", "OneDragon-RuntimeLauncher", "OneDragon-Launcher"];
+    static readonly string[] ClientNames = ["YuanShen", "GenshinImpact", "Endfield", "ZenlessZoneZero"];
+
+    public static string? Conflict()
+    {
+        foreach (var name in ToolNames.Concat(ClientNames))
+            if (Running(name)) return $"{name} 正在运行，请先退出该程序。";
+        return null;
+    }
+
+    static bool Running(string name, string? exactPath = null)
+    {
+        var processes = Process.GetProcessesByName(name);
+        try
+        {
+            return processes.Any(p => !p.HasExited && (exactPath == null ||
+                string.Equals(p.MainModule?.FileName, exactPath, StringComparison.OrdinalIgnoreCase)));
+        }
+        finally { foreach (var process in processes) process.Dispose(); }
+    }
+
+    public void Launch()
+    {
+        var info = new ProcessStartInfo(game.ToolPath)
+        {
+            WorkingDirectory = game.Directory,
+            UseShellExecute = false,
+            CreateNoWindow = true
+        };
+        foreach (var arg in Tools.Arguments(game.Game, profile)) info.ArgumentList.Add(arg);
+        launched = DateTime.UtcNow;
+        tool = Process.Start(info) ?? throw new InvalidOperationException("工具启动失败");
+        evidence.ProcessId = tool.Id;
+    }
+
+    public async Task<Result> Watch(CancellationToken token)
+    {
+        var process = tool!;
+        while (!process.HasExited)
+        {
+            token.ThrowIfCancellationRequested();
+            // BetterGI stays open after a plan. The other launchers exit after their own cleanup.
+            if (game.Game == Game.Genshin && evidence.ReadResult() is { } plan)
+            {
+                if (profile.Classic) await Task.Delay(2500, token);
+                return plan;
+            }
+            await Task.Delay(1000, token);
+        }
+        if (process.ExitCode != 0)
+            return new(Outcome.Failed, $"工具异常退出，退出码 {process.ExitCode}", evidence.LogPath);
+        for (var i = 0; i < 6; i++)
+        {
+            if (evidence.ReadResult() is { } result) return result;
+            await Task.Delay(500, token);
+        }
+        return new(Outcome.Unverified, "工具已退出，未找到本轮的完整结果", evidence.LogPath);
+    }
+
+    static async Task<bool> RequestClose(Process process)
+    {
+        if (process.HasExited) return true;
+        try
+        {
+            process.Refresh();
+            process.CloseMainWindow();
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+            await process.WaitForExitAsync(timeout.Token);
+        }
+        catch (OperationCanceledException) { return process.HasExited; }
+        catch (InvalidOperationException) when (process.HasExited) { }
+        return true;
+    }
+
+    public async Task<string?> Close()
+    {
+        if (tool == null) return null;
+        if (!await RequestClose(tool))
+            return game.Game == Game.Zenless ? "一条龙仍在运行，请使用它的停止快捷键（默认 F10）。"
+                : $"{game.Game.Tool()} 仍在运行，请在原工具中停止任务并退出。";
+        var toolName = Path.GetFileNameWithoutExtension(game.ToolPath);
+        if (Running(toolName)) return $"{toolName} 已重新启动，请确认退出。";
+        if (game.Game == Game.Endfield)
+        {
+            foreach (var agent in new[] { "go-service", "cpp-algo" })
+            {
+                var path = Path.Combine(game.Directory, "agent", agent + ".exe");
+                for (int retry = 0; Running(agent, path); retry++)
+                {
+                    if (retry == 10) return $"MaaEnd 的 {agent} 仍在退出，请稍后重试。";
+                    await Task.Delay(500);
+                }
+            }
+        }
+
+        // Only request a normal close on a new client from the configured path.
+        var name = Path.GetFileNameWithoutExtension(game.ClientPath);
+        using var current = Process.GetCurrentProcess();
+        var clients = Process.GetProcessesByName(name);
+        try
+        {
+            foreach (var client in clients)
+            {
+                if (client.HasExited) continue;
+                if (client.SessionId != current.SessionId || client.StartTime.ToUniversalTime() < launched ||
+                    !string.Equals(client.MainModule?.FileName, game.ClientPath, StringComparison.OrdinalIgnoreCase))
+                    return $"发现其他 {name} 实例，请手动确认并退出。";
+                if (!await RequestClose(client)) return $"请在{game.Game.Title()}中确认退出游戏。";
+            }
+        }
+        finally { foreach (var client in clients) client.Dispose(); }
+        await Task.Delay(700);
+        return Running(name) || Running(toolName) ? "游戏或工具仍在运行，请关闭后再继续。" : null;
+    }
+
+    public void Dispose() => tool?.Dispose();
+}

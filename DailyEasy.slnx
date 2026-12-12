@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="DailyEasy/DailyEasy.csproj" />
+  <Project Path="DailyEasy.Tests/DailyEasy.Tests.csproj" />
+</Solution>
