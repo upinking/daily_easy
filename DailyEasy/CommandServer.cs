@@ -1,4 +1,7 @@
 using System.IO.Pipes;
+using System.Runtime.InteropServices;
+using System.Security.Principal;
+using Microsoft.Win32.SafeHandles;
 using System.Text;
 using System.Text.Json;
 
@@ -6,6 +9,38 @@ namespace DailyEasy;
 
 internal static class CommandServer
 {
+    [DllImport("kernel32.dll")]
+    static extern bool GetNamedPipeServerProcessId(SafePipeHandle pipe, out uint pid);
+
+    [DllImport("user32.dll")]
+    static extern bool AllowSetForegroundWindow(uint pid);
+
+    internal static async Task<bool> ShowExisting(string? pipeName = null)
+    {
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            using var pipe = new NamedPipeClientStream(".", pipeName ?? Commands.PipeName,
+                PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly,
+                TokenImpersonationLevel.Anonymous);
+            await pipe.ConnectAsync(timeout.Token);
+            // Explorer gives foreground activation to the new process. Pass it to the existing window.
+            if (GetNamedPipeServerProcessId(pipe.SafePipeHandle, out var pid))
+                AllowSetForegroundWindow(pid);
+            await pipe.WriteAsync("[\"show\"]"u8.ToArray(), timeout.Token);
+            using var reader = new StreamReader(pipe);
+            var line = await reader.ReadLineAsync(timeout.Token);
+            if (line == null) return false;
+            using var reply = JsonDocument.Parse(line);
+            return reply.RootElement.GetProperty("ok").GetBoolean();
+        }
+        catch (Exception ex) when (ex is IOException or OperationCanceledException or UnauthorizedAccessException
+                                   or JsonException or KeyNotFoundException or InvalidOperationException)
+        {
+            return false;
+        }
+    }
+
     internal static async Task Listen(MainWindow window, CancellationToken token, string? pipeName = null)
     {
         var name = pipeName ?? Commands.PipeName;

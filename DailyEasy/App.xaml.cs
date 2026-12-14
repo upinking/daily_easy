@@ -37,18 +37,17 @@ public partial class App : Application
             ownsMutex = single.WaitOne(e.Args is ["--run", ..] ? 12000 : 0);
         }
         catch (AbandonedMutexException) { ownsMutex = true; }
-        catch (UnauthorizedAccessException)
-        {
-            if (fromCli) { Shutdown(1); return; }
-            MessageBox.Show("Daily Easy 正在以管理员身份运行。如果已最小化，请单击系统托盘中的图标恢复窗口。", "Daily Easy");
-            Shutdown();
-            return;
-        }
+        catch (UnauthorizedAccessException) { ownsMutex = false; }
         if (!ownsMutex)
         {
             if (fromCli) { Shutdown(1); return; }
-            MessageBox.Show("Daily Easy 已打开。如果已最小化，请单击系统托盘中的图标恢复窗口。", "Daily Easy");
-            Shutdown();
+            if (e.Args.Length == 0 && await CommandServer.ShowExisting())
+            {
+                Shutdown();
+                return;
+            }
+            MessageBox.Show("Daily Easy 已在运行，请单击系统托盘中的图标打开窗口。", "Daily Easy");
+            Shutdown(1);
             return;
         }
 

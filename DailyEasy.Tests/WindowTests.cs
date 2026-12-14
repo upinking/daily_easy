@@ -70,6 +70,9 @@ public class WindowTests
                 Assert.Equal(2, (await Send("run", "bad.exe")).GetProperty("code").GetInt32());
                 Assert.Equal(4, (await Send("stop")).GetProperty("code").GetInt32());
                 Assert.False((await Send("hide")).GetProperty("data").GetProperty("visible").GetBoolean());
+                Assert.True(await CommandServer.ShowExisting(name));
+                Assert.True((await Send("status")).GetProperty("data").GetProperty("visible").GetBoolean());
+                Assert.True(await CommandServer.ShowExisting(name));
                 Assert.True((await Send("show")).GetProperty("data").GetProperty("visible").GetBoolean());
             }
             finally { timeout.Cancel(); frame.Continue = false; }

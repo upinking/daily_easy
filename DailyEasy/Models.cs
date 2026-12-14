@@ -88,11 +88,11 @@ public static class Games
         }
         return [
             new(Game.Genshin, File.Exists(installed) ? installed : Locate(build, "*", @"net10.0-windows10.0.22621.0\BetterGI.exe"),
-                @"D:\米哈游\miHoYo Launcher\games\Genshin Impact Game\YuanShen.exe"),
+                @"E:\米哈游\miHoYo Launcher\games\Genshin Impact Game\YuanShen.exe"),
             new(Game.Endfield, Locate(downloads, "MaaEnd*", "MaaEnd.exe"),
-                @"D:\米哈游\Hypergryph Launcher\games\Endfield Game\Endfield.exe"),
+                @"E:\米哈游\Hypergryph Launcher\games\Endfield Game\Endfield.exe"),
             new(Game.Zenless, @"D:\ZZZ-OD\OneDragon-RuntimeLauncher.exe",
-                @"D:\米哈游\miHoYo Launcher\games\ZenlessZoneZero Game\ZenlessZoneZero.exe")
+                @"E:\米哈游\miHoYo Launcher\games\ZenlessZoneZero Game\ZenlessZoneZero.exe")
         ];
     }
 }
