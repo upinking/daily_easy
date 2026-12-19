@@ -66,7 +66,7 @@ public static class Tools
         Game.Genshin when profile.Classic => ["--startOneDragon", profile.Name],
         Game.Genshin => ["--pulonia-run", profile.Id],
         Game.Endfield => ["--autostart", "--instance", profile.Name, "--quit-after-run"],
-        _ => ["--onedragon", "--instance", profile.Id, "--close-game"]
+        _ => ["--onedragon", "--instance", profile.Id]
     };
 
     internal static JsonElement Read(string path)
@@ -163,7 +163,8 @@ public static class Tools
                 Tasks = tasks.Where(t => !t.StartsWith("__MXU_") && t != "CloseGamePC").Select(t => t switch
                 {
                     "VisitFriends" => "拜访好友", "DijiangRewards" => "基建任务", "CreditShoppingN2" => "信用点购物",
-                    "SellProduct" => "据点交易", "DailyRewards" => "日常奖励领取", _ => t
+                    "SellProduct" => "据点交易", "DailyRewards" => "日常奖励领取",
+                    "ProtocolSpace" => "协议空间", "AutoEcoFarm" => "自动农场", _ => t
                 }).ToArray()
             });
         }

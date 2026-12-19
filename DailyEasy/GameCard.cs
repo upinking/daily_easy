@@ -8,6 +8,8 @@ public sealed partial class GameCard : ObservableObject
     public Game Game => Settings.Game;
     public string Name => Game.Title();
     public string Tool => Game.Tool();
+    public override string ToString() => Tool;
+    public string ToolVersion => ToolUpdates.VersionLabel(Settings);
     public string Image => $"pack://application:,,,/DailyEasy;component/Assets/{Game}.jpg";
     public string Timeout => $"{Settings.Minutes} 分钟";
     public string ProfileName => Check.Selected?.Details ?? "未选择方案";
@@ -20,6 +22,7 @@ public sealed partial class GameCard : ObservableObject
     [ObservableProperty] private string stage = "检查中";
     [ObservableProperty] private string color = Lavender;
     [ObservableProperty] private bool available = true;
+    [ObservableProperty] private bool included = true;
     [ObservableProperty] private bool active;
     [ObservableProperty] private bool editing;
 
@@ -43,6 +46,7 @@ public sealed partial class GameCard : ObservableObject
         Settings = settings with { ProfileId = inspection.Selected?.Id ?? settings.ProfileId };
         Check = inspection;
         OnPropertyChanged(nameof(Timeout));
+        OnPropertyChanged(nameof(ToolVersion));
         Stage = inspection.Ready ? "已就绪" : "待配置";
         Color = inspection.Ready ? Green : Amber;
     }

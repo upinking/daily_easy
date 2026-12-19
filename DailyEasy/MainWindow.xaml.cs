@@ -29,7 +29,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     TaskCompletionSource? resume;
     bool loading;
     bool running;
-    public bool Idle => !running;
+    public bool Idle => !running && hubOperation == null;
     public event PropertyChangedEventHandler? PropertyChanged;
 
     public MainWindow(LocalStore local)
@@ -39,9 +39,21 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         history = new(store.LoadHistory());
         editing = games[0];
         InitializeComponent();
+        foreach (var card in games)
+            card.PropertyChanged += (_, e) =>
+            {
+                if (e.PropertyName == nameof(GameCard.Included)) UpdateSelection();
+            };
+        UpdateSelection();
         tray = CreateTrayIcon();
         DataContext = this;
         Cards.ItemsSource = Picker.ItemsSource = games;
+        ToolTiles.ItemsSource = games;
+        AiTarget.ItemsSource = new[] { "自动选择", "仅聊天" }.Concat(games.Select(g=>g.Tool)).ToArray();
+        Provider.ItemsSource = AiProvider.All;
+        Messages.ItemsSource=turns;
+        SendChat.IsEnabled=false;
+        AiTarget.SelectedIndex = 0;
         Records.ItemsSource = history;
         Feed.ItemsSource = activities;
         Empty.Visibility = history.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -55,11 +67,13 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
     void Navigate(object sender, RoutedEventArgs e)
     {
-        var page = sender == HomeTab ? Home : sender == SettingsTab ? Preferences : History;
-        foreach (var view in new[] { Home, Preferences, History })
+        var page = sender == HomeTab ? Home : sender == SettingsTab ? Preferences : sender == PlanTab ? Automation : sender == HubTab ? Hub : History;
+        foreach (var view in new[] { Home, Preferences, History, Automation, Hub })
             view.Visibility = view == page ? Visibility.Visible : Visibility.Collapsed;
-        if (page == Preferences) LoadEditor();
+        if (page == Preferences) { ShowTools(false); LoadEditor(); }
         HideMessage();
+        if (page == Automation) LoadDailyPlan();
+        if (page == Hub) RefreshHub();
         if (!SystemParameters.ClientAreaAnimation) return;
         page.RenderTransform = new TranslateTransform();
         page.RenderTransform.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(7, 0, TimeSpan.FromMilliseconds(210)) { DecelerationRatio = .9 });
@@ -81,7 +95,21 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     }
 
     void Dismiss(object sender, MouseButtonEventArgs e) => HideMessage();
-    void ViewHistory(object sender, RoutedEventArgs e) => HistoryTab.IsChecked = true;
+    void ViewHistory(object sender, RoutedEventArgs e)
+    {
+        HomeTab.IsChecked = false;
+        Navigate(History, e);
+    }
+    void ReturnHome(object sender, RoutedEventArgs e) => HomeTab.IsChecked = true;
+    void ToggleTools(object sender, RoutedEventArgs e) => ShowTools(ToolManager.Visibility != Visibility.Visible);
+    void ShowTools(bool show)
+    {
+        if (show) InspectAll();
+        ToolManager.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        EditorPanel.Visibility = show ? Visibility.Collapsed : Visibility.Visible;
+        SettingsHeading.Text = show ? "工具管理" : "游戏设置";
+        ToolSwitch.Content = show ? "返回游戏设置" : "工具管理";
+    }
     void Minimize(object sender, RoutedEventArgs e) => SystemCommands.MinimizeWindow(this);
     void Maximize(object sender, RoutedEventArgs e)
     {
@@ -126,11 +154,11 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         return icon;
     }
 
-    void RestoreFromTray()
+    internal void RestoreFromTray()
     {
         var state = restoreState;
-        Show();
-        WindowState = state;
+        if (!IsVisible) Show();
+        if (WindowState != state) WindowState = state;
         if (ShowActivated) Activate();
     }
 
@@ -156,6 +184,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     {
         if (Idle) return;
         e.Cancel = true;
+        if (hubOperation != null) { ShowMessage("请先取消当前页面的操作。"); return; }
         HomeTab.IsChecked = true;
         ShowMessage("队列正在运行，请先停止队列，再退出应用。");
     }
@@ -216,7 +245,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     void Edit(GameCard card)
     {
         editing = card;
-        if (SettingsTab.IsChecked == true) LoadEditor();
+        if (SettingsTab.IsChecked == true) { ShowTools(false); LoadEditor(); }
         else SettingsTab.IsChecked = true;
     }
 
@@ -365,7 +394,16 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     }
 
     void RetryBatch(object sender, RoutedEventArgs e) => Begin(((Batch)((Button)sender).DataContext).Retry.ToArray());
-    void StartQueue(object sender, RoutedEventArgs e) => Begin(games.Select(g => g.Game).ToArray());
+    internal Game[] CheckedGames => games.Where(g => g.Included).Select(g => g.Game).ToArray();
+
+    void UpdateSelection()
+    {
+        int count = CheckedGames.Length;
+        StartAll.IsEnabled = count > 0;
+        StartLabel.Text = count == games.Count ? "运行全部" : count == 0 ? "请选择游戏" : $"运行 {count} 款";
+    }
+
+    void StartQueue(object sender, RoutedEventArgs e) => Begin(CheckedGames);
     void Stop(object sender, RoutedEventArgs e) => RequestStop();
     void RequestStop()
     {
@@ -375,12 +413,19 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     }
     void Resume(object sender, RoutedEventArgs e) => resume?.TrySetResult();
 
-    async Task WaitForUser(string issue, CancellationToken token)
+    Task WaitForUser(string issue, CancellationToken token) => WaitForUser(issue, token, false);
+    async Task WaitForUser(string issue, CancellationToken token, bool login)
     {
         var signal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         await Dispatcher.InvokeAsync(() =>
         {
             resume = signal;
+            ResumeButton.Content = login ? "已进入游戏，继续" : "重新检查";
+            if (login)
+            {
+                Caption.Text = "绝区零 · 等待登录";
+                if (tray.Visible) tray.ShowBalloonTip(8000, "绝区零需要登录", issue, Forms.ToolTipIcon.Info);
+            }
             HomeTab.IsChecked = true;
             BlockText.Text = $"队列已暂停。{issue}";
             Blocked.Visibility = Visibility.Visible;
@@ -398,7 +443,16 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         }
         finally
         {
-            await Dispatcher.InvokeAsync(() => { resume = null; Blocked.Visibility = Visibility.Collapsed; });
+            await Dispatcher.InvokeAsync(() =>
+            {
+                resume = null;
+                Blocked.Visibility = Visibility.Collapsed;
+                if (login && !token.IsCancellationRequested && WindowsSession.Conflict() != null)
+                {
+                    Caption.Text = "绝区零 · 正在重新检查";
+                    AddActivity(new("一条龙", "正在核对游戏进程与账号实例，准备继续。", GameCard.Lavender));
+                }
+            });
         }
     }
 
@@ -407,6 +461,8 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         running = value;
         PropertyChanged?.Invoke(this, new(nameof(Idle)));
         SettingsTab.IsEnabled = !value;
+        PlanTab.IsEnabled = !value;
+        HubTab.IsEnabled = !value;
         RefreshButton.Visibility = StartAll.Visibility = value ? Visibility.Collapsed : Visibility.Visible;
         StopButton.Visibility = value ? Visibility.Visible : Visibility.Collapsed;
         StopButton.IsEnabled = true;
@@ -443,13 +499,13 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     Game[] selectedGames = [];
     internal bool HandingOver { get; private set; }
 
-    public void Begin(Game[] requested, Guid? id = null)
+    public void Begin(Game[] requested, Guid? id = null, bool? powerOff = null)
     {
-        Start(requested, id ?? Guid.NewGuid());
+        Start(requested, id ?? Guid.NewGuid(), powerOff ?? PowerOff.IsChecked == true);
         if (HandingOver) Application.Current.Shutdown();
     }
 
-    Reply Start(Game[] requested, Guid id)
+    Reply Start(Game[] requested, Guid id, bool powerOff = false)
     {
         if (!Idle || HandingOver) return Reply.Fail(4, "队列忙碌中", new { runId = activeRun });
         HomeTab.IsChecked = true;
@@ -467,7 +523,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         var ordered = selection.Select(g => g.Game).ToArray();
         if (!App.Elevated)
         {
-            try { App.Elevate(ordered, id); }
+            try { App.Elevate(ordered, id, powerOff); }
             catch (Win32Exception ex)
             {
                 ShowMessage("启动已取消。运行游戏工具时需要管理员权限。");
@@ -479,6 +535,8 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
         activeRun = id;
         selectedGames = ordered;
+        PowerOff.IsChecked = powerOff;
+        foreach (var card in games) card.Included = ordered.Contains(card.Game);
         _ = RunSelection(selection, id);
         return Reply.Success(new { runId = id, state = "running", games = ordered });
     }
@@ -498,7 +556,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         try
         {
             var queue = selection.Select(c => c.Settings).ToArray();
-            var runner = new QueueRunner((g, p) => new WindowsSession(g, p), WindowsSession.Conflict, WaitForUser, new Progress<Update>(OnUpdate));
+            var runner = new QueueRunner((g, p) => new WindowsSession(g, p, (issue, token) => WaitForUser(issue, token, true)), WindowsSession.Conflict, WaitForUser, new Progress<Update>(OnUpdate));
             var batch = (await Task.Run(() => runner.Run(queue, source.Token))) with { RunId = id };
             var outstanding = batch.Items.Where(i => i.Result.Outcome != Outcome.Success).Select(i => i.Name).ToArray();
             var label = batch.Stopped ? "队列已停止" : "队列已结束";
@@ -512,6 +570,13 @@ public partial class MainWindow : Window, INotifyPropertyChanged
                 Empty.Visibility = Visibility.Collapsed;
                 if (history.Count > 100) history.RemoveAt(history.Count - 1);
                 store.SaveHistory(history);
+            }
+            if (PowerOff.IsChecked == true)
+            {
+                if (CompletionShutdown.Eligible(batch, selectedGames) && !source.IsCancellationRequested)
+                    await Countdown(source.Token);
+                else
+                    AddActivity(new("关机", "本轮未全部成功，已跳过关机。", GameCard.Amber));
             }
         }
         catch (OperationCanceledException) when (source.IsCancellationRequested)
@@ -528,11 +593,38 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         {
             clock.Stop();
             elapsed.Stop();
+            PowerOff.IsChecked = false;
+            PowerOff.IsEnabled = true;
+            ShutdownPanel.Visibility = Visibility.Collapsed;
             SetRunning(false);
             cancellation = null;
             activeRun = null;
             selectedGames = [];
         }
+    }
+
+    async Task Countdown(CancellationToken token)
+    {
+        elapsed.Stop();
+        clock.Stop();
+        PowerOff.IsEnabled = false;
+        HomeTab.IsChecked = true;
+        ShutdownPanel.Visibility = Visibility.Visible;
+        RestoreFromTray();
+        CancelShutdown.Focus();
+        AddActivity(new("关机", "全部成功，60 秒后关机。可点击「取消关机」。", GameCard.Lavender));
+        try
+        {
+            await CompletionShutdown.Run(seconds => ShutdownText.Text = $"电脑将在 {seconds} 秒后关机",
+                () => Task.Delay(1000, token), WindowsSession.Conflict, CompletionShutdown.Request, token);
+            Caption.Text = "已向 Windows 提交关机请求";
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            Caption.Text = "日常已完成，已取消关机";
+        }
+        catch (Exception ex) { Caption.Text = $"未能关机，{ex.Message}"; }
+        AddActivity(new("关机", Caption.Text, GameCard.Amber));
     }
 
     internal Reply Control(string[] args)
@@ -541,19 +633,21 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         switch (args[0])
         {
             case "status":
-                var state = Idle ? "idle" : cancellation?.IsCancellationRequested == true ? "stopping"
-                    : resume != null ? "paused" : "running";
+                var state = hubOperation != null ? "maintenance" : Idle ? "idle" : cancellation?.IsCancellationRequested == true ? "stopping"
+                    : ShutdownPanel.Visibility == Visibility.Visible ? "shutdownCountdown" : resume != null ? "paused" : "running";
                 return Reply.Success(new
                 {
                     state, runId = activeRun, visible = IsVisible, elevated = App.Elevated,
-                    current = games.FirstOrDefault(g => g.Active)?.Game,
+                      current = games.FirstOrDefault(g => g.Active)?.Game, powerOff = PowerOff.IsChecked == true,
                     queue = games.Where(g => selectedGames.Contains(g.Game)).Select(g => new { g.Game, g.Stage }).ToArray(),
                     message = resume == null ? Caption.Text : BlockText.Text,
                     recent = activities.TakeLast(5).Select(a => new { a.Time, a.Source, a.Text }).ToArray()
                 });
             case "run":
+                if (deciding) return Reply.Fail(4, "请先处理每日计划提醒");
                 return Start(Commands.SelectGames(args[1..]), Guid.NewGuid());
             case "stop":
+                if (hubOperation != null) return Reply.Fail(4, "当前页面操作中，请从当前页面取消。");
                 if (Idle || (args.Length == 2 && activeRun != Guid.Parse(args[1])))
                     return Reply.Fail(4, "没有匹配的运行中队列");
                 RequestStop();

@@ -241,6 +241,9 @@ public sealed class RunEvidence
         return null;
     }
 
+    internal bool LoginBlocked { get; private set; }
+    internal bool DragonStarted { get; private set; }
+
     Result? DragonResult()
     {
         if (!File.Exists(path)) return null;
@@ -248,11 +251,22 @@ public sealed class RunEvidence
         if (stream.Length >= offset && File.GetCreationTimeUtc(path) < start.UtcDateTime) stream.Position = offset;
         using var reader = new StreamReader(stream);
         var completed = false;
+        var loginFailure = false;
         var skipped = 0;
         while (reader.ReadLine() is { } line)
         {
+            if (line.Contains("指令[ 一条龙 ]")) DragonStarted = true;
+            if (line.Contains("指令[ 打开并登录游戏 ] 执行失败") ||
+                line.Contains("指令[ 进入游戏 ] 执行失败") || line.Contains("返回状态 未配置账号密码"))
+                loginFailure = true;
+            if (line.Contains("指令[ 打开并登录游戏 ] 执行成功")) loginFailure = false;
             if (line.Contains("指令[ 一条龙 ] 执行失败"))
+            {
+                LoginBlocked = loginFailure && !line.Contains("人工结束");
+                if (LoginBlocked)
+                    return new(Outcome.Failed, "绝区零未完成登录，请在游戏中确认登录状态后重试", path);
                 return new(Outcome.Failed, "一条龙执行失败，请查看原始日志", path);
+            }
             if (line.Contains("指令[ 一条龙 ] 执行成功")) completed = true;
             if (line.Contains("指令[ 执行应用组 one_dragon ]") && line.Contains("返回状态 应用已完成 ")) skipped++;
         }

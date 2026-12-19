@@ -95,11 +95,16 @@ public sealed class QueueRunner(Func<GameSettings, Profile, ISession> factory,
     }
 }
 
-public sealed class WindowsSession(GameSettings game, Profile profile) : ISession
+public sealed class WindowsSession(GameSettings game, Profile profile,
+    Func<string,CancellationToken,Task>? waitForLogin = null) : ISession
 {
-    readonly RunEvidence evidence = new(game, profile);
+    RunEvidence evidence = new(game, profile);
     ZenlessDisplay? display;
     Process? tool;
+    DragonHome? home;
+    bool invoked, ended;
+    bool keepLoginWindow;
+    DateTime invokedAt;
     DateTime launched;
     static readonly string[] ToolNames = ["BetterGI", "MaaEnd", "mxu", "OneDragon-RuntimeLauncher", "OneDragon-Launcher"];
     static readonly string[] ClientNames = ["YuanShen", "GenshinImpact", "Endfield", "ZenlessZoneZero"];
@@ -142,25 +147,93 @@ public sealed class WindowsSession(GameSettings game, Profile profile) : ISessio
 
     public void Launch()
     {
+        launched = DateTime.UtcNow;
+        if (game.Game == Game.Zenless)
+        {
+            if (Running("ZenlessZoneZero")) throw new InvalidOperationException("绝区零已打开，请先退出。");
+            display = ZenlessDisplay.Capture();
+        }
+        StartTool(DragonHome.CanUse(game, profile));
+    }
+
+    void StartTool(bool dragonHome, RunEvidence? next = null)
+    {
+        home = dragonHome ? new DragonHome() : null;
         var info = new ProcessStartInfo(game.ToolPath)
         {
             WorkingDirectory = game.Directory,
-            UseShellExecute = false,
-            CreateNoWindow = true
+            UseShellExecute = dragonHome,
+            CreateNoWindow = !dragonHome
         };
-        foreach (var arg in Tools.Arguments(game.Game, profile)) info.ArgumentList.Add(arg);
-        if (game.Game == Game.Zenless) display = ZenlessDisplay.Capture();
-        launched = DateTime.UtcNow;
+        if (!dragonHome)
+            foreach (var arg in Tools.Arguments(game.Game, profile)) info.ArgumentList.Add(arg);
+
         tool = Process.Start(info) ?? throw new InvalidOperationException("工具启动失败");
+        if (next != null) evidence = next;
         evidence.ProcessId = tool.Id;
     }
 
     public async Task<Result> Watch(CancellationToken token)
     {
+        var result = await WatchTool(token);
+        if (game.Game != Game.Zenless || waitForLogin == null || result.Outcome == Outcome.Success ||
+            (!evidence.LoginBlocked && !DragonHome.LoginVisible(launched))) return result;
+        keepLoginWindow = true;
+        if (!await CloseTool(tool!) || Running(Path.GetFileNameWithoutExtension(game.ToolPath)))
+            return result;
+
+        // Never resume on a replacement process, another account, or a PID from a previous run.
+        var clients = Process.GetProcessesByName("ZenlessZoneZero");
+        using var current = Process.GetCurrentProcess();
+        try
+        {
+            if (clients.Length != 1) return result;
+            var client = clients[0];
+            if (client.HasExited || client.SessionId != current.SessionId ||
+                client.StartTime.ToUniversalTime() < launched || !MatchesPath(client, game.ClientPath)) return result;
+            do
+            {
+                await waitForLogin("请在绝区零中完成登录并进入大世界，再点「已进入游戏，继续」。退出游戏则跳过本项。",token);
+                token.ThrowIfCancellationRequested();
+            } while (!client.HasExited && DragonHome.LoginVisible(launched));
+            if (client.HasExited || client.MainWindowHandle == 0 || !MatchesPath(client, game.ClientPath) ||
+                ToolNames.Any(name=>Running(name)) || !Tools.Inspect(game).Ready) return result;
+            var next = new RunEvidence(game, profile);
+            var previous = tool!;
+            StartTool(false, next);
+            previous.Dispose();
+            keepLoginWindow = false;
+            return await WatchTool(token);
+        }
+        finally { foreach (var client in clients) client.Dispose(); }
+    }
+
+    async Task<Result> WatchTool(CancellationToken token)
+    {
         var process = tool!;
         while (!process.HasExited)
         {
             token.ThrowIfCancellationRequested();
+            if (home != null)
+            {
+                if (evidence.ReadResult() is { } finished)
+                {
+                    ended = true;
+                    await Task.Delay(2500, token); // allow OneDragon to release keys and save records
+                    return evidence.ReadResult() ?? finished;
+                }
+                if (!invoked && !evidence.DragonStarted)
+                {
+                    if (DateTime.UtcNow - launched > TimeSpan.FromMinutes(2))
+                        return new(Outcome.Failed, "未找到一条龙首页的启动按钮，请检查版本或弹窗", evidence.LogPath);
+                    if (!DragonHome.CanUse(game, profile))
+                        return new(Outcome.Failed, "一条龙实例或完成后操作已变化，请重新检查配置", evidence.LogPath);
+                    invoked = home.Invoke(process);
+                    invokedAt = DateTime.UtcNow;
+                }
+                else if (!evidence.DragonStarted && DateTime.UtcNow - invokedAt > TimeSpan.FromSeconds(60))
+                    return new(Outcome.Failed, "一条龙未开始执行，请检查首页的运行前检查提示", evidence.LogPath);
+            }
             // MaaEnd can stay in the tray when the launch pre-task fails.
             if (game.Game is Game.Genshin or Game.Endfield && evidence.ReadResult() is { } plan)
             {
@@ -169,6 +242,8 @@ public sealed class WindowsSession(GameSettings game, Profile profile) : ISessio
             }
             await Task.Delay(1000, token);
         }
+        if (game.Game == Game.Zenless && evidence.ReadResult() is { } failure && evidence.LoginBlocked)
+            return failure;
         if (process.ExitCode != 0)
             return new(Outcome.Failed, $"工具异常退出，退出码 {process.ExitCode}", evidence.LogPath);
         for (var i = 0; i < 6; i++)
@@ -196,6 +271,9 @@ public sealed class WindowsSession(GameSettings game, Profile profile) : ISessio
 
     async Task<bool> CloseTool(Process process)
     {
+        if (process.HasExited) return true;
+        if (home != null && home.Close(process))
+            return await Task.Run(() => process.WaitForExit(12000));
         if (await RequestClose(process)) return true;
         if (game.Game != Game.Endfield) return false;
 
@@ -226,6 +304,19 @@ public sealed class WindowsSession(GameSettings game, Profile profile) : ISessio
     public async Task<string?> Close()
     {
         if (tool == null) return null;
+        if (home != null && !ended && !tool.HasExited && (invoked || evidence.DragonStarted))
+        {
+            if (evidence.ReadResult() == null && evidence.DragonStarted)
+            {
+                home.Invoke(tool, stop: true);
+                for (int i = 0; i < 12 && !tool.HasExited && evidence.ReadResult() == null; i++)
+                    await Task.Delay(500);
+                if (!tool.HasExited && evidence.ReadResult() == null)
+                    return "一条龙尚未确认停止，请按 F10 停止并退出工具。";
+                await Task.Delay(1800);
+            }
+            ended = true;
+        }
         if (!await CloseTool(tool))
             return game.Game == Game.Zenless ? "一条龙仍在运行，请使用它的停止快捷键（默认 F10）。"
                 : $"{game.Game.Tool()} 仍在运行，请在原工具中停止任务并退出。";
@@ -242,6 +333,13 @@ public sealed class WindowsSession(GameSettings game, Profile profile) : ISessio
                     await Task.Delay(500);
                 }
             }
+        }
+
+        if (game.Game == Game.Zenless)
+        {
+            evidence.ReadResult();
+            if (Running("ZenlessZoneZero") && (keepLoginWindow || evidence.LoginBlocked || DragonHome.LoginVisible(launched)))
+                return "绝区零登录未完成，已保留游戏窗口。请登录后退出游戏，队列将继续，本项可在记录中重试。";
         }
 
         // Only request a normal close on a new client from the configured path.

@@ -41,12 +41,117 @@ public sealed class QueueTests : IDisposable
     public void Dispose() => root.Delete(true);
 
     [Fact]
+    public void OnlyKnownOptionsAndNonemptyQueuesCanBeApplied()
+    {
+        var path=FileAt("User/OneDragon/默认配置.json","""
+            {"Name":"默认配置","TaskEnabledList":{"a":true},"TaskOrder":["a"],"TaskDefinitions":{"a":"领取邮件"},"MinResinToKeep":0,"Other":"保留"}
+            """);
+        var game=games[0] with { ProfileId="classic:默认配置" };
+        ToolEdits Fresh()=>new(game,Tools.Inspect(game).Selected!);
+        Assert.Throws<InvalidDataException>(()=>Fresh().Preview([new("s0","false")]));
+        Assert.Throws<InvalidDataException>(()=>Fresh().Preview([new("s1","201")]));
+        Assert.Throws<InvalidDataException>(()=>Fresh().Preview([new("Other","x")]));
+        var edits=Fresh();
+        Assert.Contains("40",edits.Preview([new("s1","40")]));
+        Assert.Equal("0",Tools.Read(path).Field("MinResinToKeep"));
+        var backup=edits.Apply(root.FullName);
+        Assert.Equal("0",Tools.Read(Path.Combine(backup,"默认配置.json")).Field("MinResinToKeep"));
+        Assert.Equal("40",Tools.Read(path).Field("MinResinToKeep"));
+        Assert.Equal("保留",Tools.Read(path).Field("Other"));
+    }
+
+    [Fact]
+    public void DragonRejectsChangedFileAndPreservesComments()
+    {
+        var path=FileAt("config/01/one_dragon/_group.yml","app_list:\r\n- app_id: coffee\r\n  enabled: true # keep\r\n- app_id: email\r\n  enabled: true\r\n");
+        var game=games[2];
+        ToolEdits Fresh()=>new(game,Tools.Inspect(game).Selected!);
+        var first=Fresh();
+        first.Preview([new("s0","false")]);
+        File.AppendAllText(path,"# edited");
+        Assert.Throws<IOException>(()=>first.Apply(root.FullName));
+        var second=Fresh();
+        second.Preview([new("s0","false")]);
+        second.Apply(root.FullName);
+        Assert.Contains("false # keep\r\n",File.ReadAllText(path));
+        Assert.Equal(["邮件"],Tools.Inspect(game).Selected!.Tasks);
+    }
+
+    [Fact]
+    public void MaaChangesOnlySelectedWindowsTasks()
+    {
+        var path=FileAt("config/mxu-MaaEnd.json","""
+            {"instances":[{"id":"fast","name":"日常","controllerName":"Win32-Front","tasks":[
+              {"taskName":"__MXU_PRETASK__LaunchGamePC","enabled":true},{"taskName":"VisitFriends","enabled":true,"enabledByController":{"Win32-Front":true,"ADB":true}},
+              {"taskName":"DailyRewards","enabled":true},{"taskName":"CloseGamePC","enabled":true}]}]}
+            """);
+        var game=games[1];
+        var edit=new ToolEdits(game,Tools.Inspect(game).Selected!);
+        Assert.Equal(2,edit.Options.Count);
+        edit.Preview([new("s0","false")]);
+        edit.Apply(root.FullName);
+        Assert.Equal(["日常奖励领取"],Tools.Inspect(game).Selected!.Tasks);
+        Assert.True(Tools.Read(path).GetProperty("instances")[0].GetProperty("tasks")[1].GetProperty("enabledByController").GetProperty("ADB").GetBoolean());
+    }
+
+    [Fact]
+    public void OnlySingleActiveSafeInstanceCanUseHome()
+    {
+        var game = games[2];
+        var profile = Tools.Inspect(game).Selected!;
+        Assert.True(DragonHome.CanUse(game,profile));
+        Assert.False(DragonHome.CanUse(game,new("2","02")));
+        var path = Path.Combine(root.FullName,"config/one_dragon.yml");
+        var original = File.ReadAllText(path);
+        foreach (var addition in new[]{"- idx: 2\n  active: false\n","after_done: 关机\n","  active_in_od: false\n"})
+        {
+            File.WriteAllText(path,original+addition);
+            Assert.False(DragonHome.CanUse(game,profile));
+        }
+    }
+
+    [Fact]
+    public void LoginScreenGuardIgnoresOldSessionAndClearsAfterSuccessfulLogin()
+    {
+        var log=FileAt("Player.log","Login.PhoneLogin pluginui is showed.\n");
+        var start=DateTime.UtcNow.AddSeconds(-5);
+        Assert.False(DragonHome.LoginVisible(DateTime.UtcNow.AddMinutes(1),log));
+        Assert.True(DragonHome.LoginVisible(start,log));
+        File.AppendAllText(log,"Login.ProtocolReConfirm pluginui is showed.\n");
+        Assert.True(DragonHome.LoginVisible(start,log));
+        File.AppendAllText(log,"Login.SuccessTip pluginui is showed.\n");
+        Assert.False(DragonHome.LoginVisible(start,log));
+    }
+
+    [Fact]
+    public void DragonLoginFailureIsScopedToThisRun()
+    {
+        var game=games[2];
+        var profile=Tools.Inspect(game).Selected!;
+        const string failure="指令[ 进入游戏 ] 执行失败 返回状态 未配置账号密码\n指令[ 一条龙 ] 执行失败 返回状态 未配置账号密码\n";
+        var log=FileAt(".log/log.txt",failure);
+        var run=new RunEvidence(game,profile);
+        Assert.Null(run.ReadResult());
+        Assert.False(run.LoginBlocked);
+        File.AppendAllText(log,"指令[ 一条龙 ] 节点 检测游戏窗口\n");
+        Assert.Null(run.ReadResult());
+        Assert.True(run.DragonStarted);
+        File.AppendAllText(log,failure);
+        Assert.Contains("登录",run.ReadResult()!.Message);
+        Assert.True(run.LoginBlocked);
+        var next=new RunEvidence(game,profile);
+        File.AppendAllText(log,"指令[ 一条龙 ] 执行失败 返回状态 人工结束\n");
+        Assert.Equal(Outcome.Failed,next.ReadResult()!.Outcome);
+        Assert.False(next.LoginBlocked);
+    }
+
+    [Fact]
     public void ThreeLaunchersUseConfiguredProfiles()
     {
         var args = games.Select(g => Tools.Arguments(g.Game, Tools.Inspect(g).Selected!)).ToArray();
         Assert.Equal(["--pulonia-run", "pln_test"], args[0]);
         Assert.Equal(["--autostart", "--instance", "快速 日常", "--quit-after-run"], args[1]);
-        Assert.Equal(["--onedragon", "--instance", "1", "--close-game"], args[2]);
+        Assert.Equal(["--onedragon", "--instance", "1"], args[2]);
         Assert.All(games, g => Assert.True(Tools.Inspect(g).Ready));
         Assert.False(Tools.Inspect(games[1] with { ProfileId = "deleted" }).Ready);
         FileAt("User/config.json", """{"commonConfig":{"exitToTray":true}}""");

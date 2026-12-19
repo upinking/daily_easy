@@ -15,7 +15,7 @@ internal static class CommandServer
     [DllImport("user32.dll")]
     static extern bool AllowSetForegroundWindow(uint pid);
 
-    internal static async Task<bool> ShowExisting(string? pipeName = null)
+    internal static async Task<bool> ShowExisting(string? pipeName = null, bool scheduled = false)
     {
         try
         {
@@ -27,7 +27,7 @@ internal static class CommandServer
             // Explorer gives foreground activation to the new process. Pass it to the existing window.
             if (GetNamedPipeServerProcessId(pipe.SafePipeHandle, out var pid))
                 AllowSetForegroundWindow(pid);
-            await pipe.WriteAsync("[\"show\"]"u8.ToArray(), timeout.Token);
+            await pipe.WriteAsync(JsonSerializer.SerializeToUtf8Bytes(new[] { scheduled ? "scheduled" : "show" }), timeout.Token);
             using var reader = new StreamReader(pipe);
             var line = await reader.ReadLineAsync(timeout.Token);
             if (line == null) return false;
@@ -60,7 +60,7 @@ internal static class CommandServer
                 if (args == null) continue;
                 deadline.CancelAfter(Timeout.Infinite);
                 // Only fixed commands cross the pipe. All queue transitions run on the UI thread.
-                var reply = await window.Dispatcher.InvokeAsync(() => window.Control(args));
+                var reply = await window.Dispatcher.InvokeAsync(() => args is ["scheduled"] ? window.ReceiveSchedule() : window.Control(args));
                 deadline.CancelAfter(3000);
                 await pipe.WriteAsync(Encoding.UTF8.GetBytes(reply.ToJson() + "\n"), deadline.Token);
                 // Allow the caller to finish reading before handing the mutex to the elevated app.

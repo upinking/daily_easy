@@ -36,6 +36,8 @@ public sealed record Result(Outcome Outcome, string Message, string? Log = null)
 public sealed record RunItem(Game Game, string Profile, DateTimeOffset Start, DateTimeOffset End, Result Result)
 {
     public string Name => Game.Title();
+    [JsonIgnore] public string Explanation => Result.Outcome==Outcome.Success
+        ? Result.Message : Result.Message+"\n"+AssistantGuide.Reason(this);
     public bool HasLog => Result.Log != null;
     public string Color => GameCard.Tone(Result.Outcome);
     public string Duration => FormatDuration(End - Start);
@@ -116,13 +118,20 @@ public sealed class LocalStore(string root)
     }
 
     public List<Batch> LoadHistory() => Read<List<Batch>>("history.json") ?? [];
+    internal DailyPlan? TaskPlan { get; set; }
+    internal DailyPlan LoadPlan() => (Read<DailyPlan>("schedule.json") ?? TaskPlan ?? new()).Validate();
+    internal void SavePlan(DailyPlan plan) => Save("schedule.json", plan.Validate());
+    internal DateOnly LastAttempt => Read<DateOnly>("scheduled-date.json");
+    internal void MarkAttempt(DateOnly day) => Save("scheduled-date.json", day);
     public void SaveSettings(IEnumerable<GameSettings> games) => Save("settings.json", games.ToList());
     public void SaveHistory(IEnumerable<Batch> records) => Save("history.json", records.Take(100).ToList());
 
     T? Read<T>(string file)
     {
         var path = Path.Combine(root, file);
-        return File.Exists(path) ? JsonSerializer.Deserialize<T>(File.ReadAllText(path), Json) : default;
+        try { return JsonSerializer.Deserialize<T>(File.ReadAllText(path), Json); }
+        catch (FileNotFoundException) { return default; }
+        catch (DirectoryNotFoundException) { return default; }
     }
 
     void Save<T>(string file, T data)

@@ -98,6 +98,21 @@ public class WindowTests
                 var temp = Directory.CreateTempSubdirectory();
                 var store = new LocalStore(temp.FullName);
                 var now = DateTimeOffset.Now;
+                var fixture=store.LoadSettings();
+                var bgi=Path.Combine(temp.FullName,"BetterGI.exe");
+                var client=Path.Combine(temp.FullName,"YuanShen.exe");
+                File.WriteAllText(bgi,"");
+                File.WriteAllText(client,"");
+                var plan=Path.Combine(temp.CreateSubdirectory("User/OneDragon").FullName,"默认配置.json");
+                File.WriteAllText(plan,"""
+                {"Name":"默认配置","TaskOrder":["a"],"TaskDefinitions":{"a":"自动秘境"},"TaskEnabledList":{"a":true},
+                 "WeeklyDomainEnabled":false,"DomainName":"山风的荆冕"}
+                """);
+                File.WriteAllText(Path.Combine(temp.CreateSubdirectory("GameTask/AutoTrackPath/Assets").FullName,"tp.json"),"""
+                {"data":[{"points":[{"type":"BlessDomain","name":"山脊守望","rewards":["千岩牢固","苍白之火"]}]}]}
+                """);
+                fixture[fixture.FindIndex(g=>g.Game==Game.Genshin)]=new(Game.Genshin,bgi,client,"classic:默认配置");
+                store.SaveSettings(fixture);
                 store.SaveHistory([new(now, [new(Game.Endfield, "快速日常", now, now.AddMinutes(2), new(Outcome.Failed, "模拟任务失败"))])]);
                 var window = new MainWindow(store) { ShowInTaskbar = false, ShowActivated = false, Left = -10000, WindowStartupLocation = WindowStartupLocation.Manual };
                 window.Show();
@@ -120,6 +135,73 @@ public class WindowTests
                 }
 
                 Render("Home");
+                ((RadioButton)window.FindName("HubTab")).IsChecked = true;
+                Assert.True(((CheckBox)window.FindName("AllowSearch")).IsChecked);
+                Render("Hub");
+                ((Button)window.FindName("AnalyzeButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Assert.True(((Border)window.FindName("ApiBox")).IsVisible);
+                Assert.Empty(((ItemsControl)window.FindName("Messages")).Items);
+                ((Button)window.FindName("ApiToggle")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                using var listener=new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback,0);
+                listener.Start();
+                using var deadline=new CancellationTokenSource(TimeSpan.FromSeconds(12));
+                AiAccount.Save(temp.FullName,"http://127.0.0.1:"+((System.Net.IPEndPoint)listener.LocalEndpoint).Port,"mock","mock-key");
+                var answering=HubTests.Serve(listener,"mock-key",deadline.Token,["模型诊断回复","@settings GI",
+                    """{"summary":"模型建议刷千岩牢固","changes":[],"artifact":"千岩牢固"}"""]);
+                void WaitForAnswer()
+                {
+                    while (!((Button)window.FindName("ClearChat")).IsEnabled)
+                    {
+                        deadline.Token.ThrowIfCancellationRequested();
+                        window.Dispatcher.Invoke(()=>{},DispatcherPriority.ApplicationIdle);
+                        Thread.Sleep(10);
+                    }
+                }
+                ((Button)window.FindName("AnalyzeButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                WaitForAnswer();
+                Assert.Contains("模型诊断回复",((ChatTurn)((ItemsControl)window.FindName("Messages")).Items[1]).Text);
+                ((Button)window.FindName("ClearChat")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                window.AppendTurn(true,"原神的浓缩树脂有什么用？");
+                window.AppendTurn(false,"它能帮你节省重复挑战的时间。在支持的秘境或地脉之花中，使用一份浓缩树脂就可以一次领取两份奖励。");
+                window.AppendTurn(true,"那我想刷冰风迷途的勇士，应该去哪里？");
+                window.AppendTurn(false,"可以去龙脊雪山的芬德尼尔之顶。这里还会掉落沉沦之心。");
+                Render("Conversation");
+                Assert.Equal(4,((ItemsControl)window.FindName("Messages")).Items.Count);
+                ((Button)window.FindName("ClearChat")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Assert.Empty(((ItemsControl)window.FindName("Messages")).Items);
+                Assert.True(((StackPanel)window.FindName("Welcome")).IsVisible);
+                ((TextBox)window.FindName("AiQuestion")).Text="把原神每日任务的圣遗物遗迹改成千岩套";
+                ((Button)window.FindName("SendChat")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                WaitForAnswer();
+                answering.GetAwaiter().GetResult();
+                Render("Artifact");
+                var reply=(ChatTurn)((ItemsControl)window.FindName("Messages")).Items[1];
+                Assert.Contains("模型建议刷千岩牢固",reply.Text);
+                Assert.Contains("山脊守望",reply.Text);
+                Assert.True(((Button)window.FindName("ConfirmEdits")).IsVisible);
+                Assert.Contains("山风的荆冕",File.ReadAllText(plan));
+                ((Button)window.FindName("ClearChat")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                ((Border)window.FindName("ApiBox")).Visibility=Visibility.Visible;
+                var provider=(ComboBox)window.FindName("Provider");
+                Assert.Equal(0,provider.SelectedIndex);
+                Assert.Equal("deepseek-flash",((TextBox)window.FindName("ApiModel")).Text);
+                Assert.Equal("自动选择",((ComboBox)window.FindName("AiTarget")).SelectedItem);
+                Render("Api");
+                var password=(PasswordBox)window.FindName("ApiKey");
+                password.Password="test-key";
+                provider.SelectedIndex=1;
+                Assert.Empty(password.Password);
+                Assert.Equal("qwen-plus",((TextBox)window.FindName("ApiModel")).Text);
+                provider.SelectedIndex=0;
+                Assert.Equal("https://api.deepseek.com/chat/completions",((TextBox)window.FindName("ApiAddress")).Text);
+                ((Border)window.FindName("ApiBox")).Visibility=Visibility.Collapsed;
+                Assert.Equal(3, ((ItemsControl)window.FindName("ToolTiles")).Items.Count);
+                window.OpenPlanPage();
+                Render("Automation");
+                Assert.False(((CheckBox)window.FindName("ScheduleEnabled")).IsChecked);
+                ((TextBox)window.FindName("PlanTime")).Text = "00:02";
+                Assert.Contains("23:57", ((TextBlock)window.FindName("BiosTime")).Text);
+                ((RadioButton)window.FindName("HomeTab")).IsChecked = true;
                 CheckCorners(window);
                 Assert.Null(window.FindName("Mode"));
                 Assert.Null(window.FindName("TestDesktop"));
@@ -128,6 +210,10 @@ public class WindowTests
                 Assert.Equal(3, ((ItemsControl)window.FindName("Cards")).Items.Count);
                 ((RadioButton)window.FindName("SettingsTab")).IsChecked = true;
                 Render("Settings");
+                var toggle = (Button)window.FindName("ToolSwitch");
+                toggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Render("Tools");
+                toggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 var picker = (ItemsControl)window.FindName("Picker");
                 var third = (ContentPresenter)picker.ItemContainerGenerator.ContainerFromIndex(2);
                 ((Button)VisualTreeHelper.GetChild(third, 0)).RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
@@ -139,14 +225,53 @@ public class WindowTests
                 Assert.Equal(Game.Endfield.Title(), ((TextBlock)window.FindName("EditorTitle")).Text);
                 ((Button)window.FindName("LeftButton")).RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
                 Assert.Equal(Game.Endfield, store.LoadSettings()[0].Game);
-                ((RadioButton)window.FindName("HistoryTab")).IsChecked = true;
+                ((RadioButton)window.FindName("HomeTab")).IsChecked = true;
+                ((Button)window.FindName("ViewRecords")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 Render("History");
                 window.Width = 900;
                 window.Height = 610;
                 ((RadioButton)window.FindName("HomeTab")).IsChecked = true;
                 Render("Small");
+                ((RadioButton)window.FindName("HubTab")).IsChecked = true;
+                Render("HubSmall");
+                ((RadioButton)window.FindName("HomeTab")).IsChecked = true;
+                var cardList = (ItemsControl)window.FindName("Cards");
+                var first = (ContentPresenter)cardList.ItemContainerGenerator.ContainerFromIndex(0);
+                var include = (CheckBox)first.ContentTemplate.FindName("IncludeGame", first);
+                var powerOff = (CheckBox)window.FindName("PowerOff");
+                Assert.False(powerOff.IsChecked);
+                Assert.Equal(3, window.CheckedGames.Length);
+                include.IsChecked = false;
+                Assert.Equal([Game.Genshin, Game.Zenless], window.CheckedGames);
+                Assert.Equal("运行 2 款", ((TextBlock)window.FindName("StartLabel")).Text);
+                powerOff.IsChecked = true;
+                Render("Pair");
+                powerOff.IsChecked = false;
+                foreach (GameCard card in cardList.Items) card.Included = false;
+                Assert.False(((Button)window.FindName("StartAll")).IsEnabled);
+                foreach (GameCard card in cardList.Items) card.Included = true;
+                Assert.True(((Button)window.FindName("StartAll")).IsEnabled);
                 CheckCorners(window);
                 CheckCommandPipe(window);
+                var activationId="DailyEasy.Test."+Guid.NewGuid().ToString("N");
+                using (WindowActivation.Listen(window.RestoreFromTray,activationId))
+                {
+                    foreach (var state in new[]{WindowState.Normal,WindowState.Maximized})
+                    {
+                        window.WindowState=state;
+                        window.WindowState=WindowState.Minimized;
+                        Assert.False(window.IsVisible);
+                        Assert.True(WindowActivation.Request(activationId));
+                        window.Dispatcher.Invoke(()=>{}, DispatcherPriority.ApplicationIdle);
+                        Assert.True(window.IsVisible);
+                        Assert.Equal(state,window.WindowState);
+                        Assert.True(WindowActivation.Request(activationId));
+                        window.Dispatcher.Invoke(()=>{}, DispatcherPriority.ApplicationIdle);
+                        Assert.True(window.IsVisible);
+                    }
+                }
+                Assert.False(WindowActivation.Request(activationId));
+                window.WindowState=WindowState.Normal;
                 var tray = Assert.IsType<Forms.NotifyIcon>(typeof(MainWindow)
                     .GetField("tray", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(window));
                 Assert.True(tray.Visible);
